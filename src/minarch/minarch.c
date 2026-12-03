@@ -5687,6 +5687,7 @@ int main(int argc , char* argv[]) {
         if (show_menu) Menu_loop();
         
         trackFPS();
+        SND_checkDevice(); // follow hdmid's audio route: TV, speaker or headphones
         PROF_END(PROF_FRAME_TOTAL);
         
         // TODO: this is working as expected 
