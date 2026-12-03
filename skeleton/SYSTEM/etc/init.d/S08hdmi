@@ -1,0 +1,23 @@
+#!/bin/sh
+#
+# Starts hdmid (HDMI mirror + audio routing)
+#
+
+case "$1" in
+    start)
+        /usr/bin/hdmid.sh &
+    ;;
+    stop)
+        killall hdmid.sh 2>/dev/null
+    ;;
+    restart|reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+    ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+esac
+
+exit $?
