@@ -13,7 +13,7 @@ mkdir -p "$T/tmp" "$T/dev" "$T/mods" "$T/sys/module" "$T/sys/monitor/usb_port/co
 : > "$T/sys/monitor/usb_port/config/run"
 fail=0
 check() { # check <description> <grep pattern> <file>
-	if grep -qE "$2" "$3"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
+	if grep -qE -- "$2" "$3"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
 }
 dev() { # dev <bus id> <vid> <pid> <class> <product>
 	d=$T/sys/devices/xhci/usb1/$1
@@ -163,6 +163,40 @@ sh "$D" once
 check "xinput: id given to xpad" 'echo 2dc8 3106 ff > .*/drivers/xpad/new_id' "$T/tmp/usbhostd.log"
 check "xinput: non-pad interface let go" 'echo 1-7:1.1 > .*/xpad/unbind' "$T/tmp/usbhostd.log"
 if grep -q 'driver for it: .*1-7\|udhcpc -i .*1-7' "$T/tmp/usbhostd.log"; then echo "FAIL xinput: treated as network"; fail=1; else echo "ok   xinput: not treated as network"; fi
+
+# 16. the Quick Menu's scan: wpa_cli scan, then its results into wifi-scan
+#     (wlan1 from 14 is up, with no network; its wpa_supplicant runs for this)
+cat > "$T/bin/wpa_cli" <<'CLI'
+#!/bin/sh
+echo "$*" >> "$WPA_CLI_LOG"
+case "$*" in *scan_results*)
+	printf 'bssid / frequency / signal level / flags / ssid\n'
+	printf '00:11:22:33:44:55\t2412\t-40\t[WPA2-PSK-CCMP][ESS]\tCasa\n'
+	printf '66:77:88:99:aa:bb\t2437\t-70\t[ESS]\tCafe libre\n';;
+esac
+CLI
+chmod +x "$T/bin/wpa_cli"
+: > "$T/tmp/wpa_supplicant.wlan1.conf"
+PATH="$T/bin:$PATH" WPA_CLI_LOG=$T/cli.log USBHOST_SCAN_WAIT=0 USBHOST_WPA_CONF=$T/none sh "$D" wifi-scan; echo "rc=$?" >> "$T/cli.log"
+check "scan: asked on wlan1" "-p $T/tmp/wpa_supplicant -i wlan1 scan\$" "$T/cli.log"
+check "scan: exit 0" '^rc=0$' "$T/cli.log"
+check "scan: results kept" '	Cafe libre$' "$T/tmp/wifi-scan"
+
+# 17. the Quick Menu sets a network: wifi.conf rewritten (other lines kept,
+#     quotes safe), wpa_supplicant restarted on it, DHCP asked at once
+printf "WIFI_COUNTRY=CL\nWIFI_SSID='Vieja'\nWIFI_PSK='vieja'\n" > "$T/wifi2.conf"
+echo 777 > "$T/tmp/wpa_supplicant.wlan1.pid"; echo 888 > "$T/tmp/udhcpc.wlan1.pid"
+PATH="$T/bin:$PATH" USBHOST_WIFI_CONF=$T/wifi2.conf USBHOST_WPA_CONF=$T/none \
+	WIFI_NEW_SSID="Casa" WIFI_NEW_PSK="it's \"x\" \$HOME" sh "$D" wifi-set
+check "set: country kept" '^WIFI_COUNTRY=CL$' "$T/wifi2.conf"
+[ "$(grep -c '^WIFI_SSID=' "$T/wifi2.conf")" = 1 ] && echo "ok   set: one SSID line" || { echo "FAIL set: SSID lines"; fail=1; }
+( . "$T/wifi2.conf"; [ "$WIFI_SSID" = Casa ] && [ "$WIFI_PSK" = "it's \"x\" \$HOME" ] ) && echo "ok   set: values read back exactly" || { echo "FAIL set: values"; cat "$T/wifi2.conf"; fail=1; }
+check "set: old wpa_supplicant stopped" 'kill 777$' "$T/tmp/usbhostd.log"
+check "set: joining the new one" 'wlan1: joining Casa' "$T/tmp/usbhostd.log"
+check "set: DHCP renewed" 'kill -USR1 888' "$T/tmp/usbhostd.log"
+check "set: generated conf has its psk" 'psk="it'"'"'s "x" \$HOME"' "$T/tmp/wpa_supplicant.wlan1.conf"
+check "state: wifi line with the new ssid" '^wifi wlan1 Casa$' "$T/tmp/usbhost.state"
+[ "$(stat -c %a "$T/wifi2.conf")" = 600 ] && echo "ok   set: wifi.conf owner-only" || { echo "FAIL set: wifi.conf mode"; fail=1; }
 
 [ $fail = 0 ] && echo "all passed" || { echo "--- log:"; cat "$T/tmp/usbhostd.log"; }
 exit $fail

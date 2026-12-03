@@ -51,6 +51,9 @@
 #   usbhostd.sh once     one pass, then exit
 #   usbhostd.sh eject    unmount every USB partition (sync first)
 #   usbhostd.sh status   the state file
+#   usbhostd.sh wifi-scan   the networks around, into $TMP/wifi-scan
+#   usbhostd.sh wifi-set    WIFI_NEW_SSID / WIFI_NEW_PSK (environment) into
+#                           $WIFI_CONF, and join it (the Quick Menu's)
 #
 # Testing off the console: USBHOST_SYS / USBHOST_DEV / USBHOST_TMP point at
 # a fake tree, USBHOST_DRY=1 logs mount/insmod/mknod/sysfs writes instead of
@@ -340,6 +343,7 @@ wpa_conf_for() { # wpa_supplicant.conf from $WIFI_CONF, readable by root only
 	(umask 077; {
 		echo "ctrl_interface=$TMP/wpa_supplicant"
 		[ -n "$WIFI_COUNTRY" ] && echo "country=$WIFI_COUNTRY"
+		[ -n "$WIFI_SSID" ] || exit 0
 		echo "network={"
 		echo "	ssid=$(hexof "$WIFI_SSID")"
 		[ "$WIFI_HIDDEN" = 1 ] && echo "	scan_ssid=1"
@@ -352,17 +356,25 @@ wpa_conf_for() { # wpa_supplicant.conf from $WIFI_CONF, readable by root only
 	echo "$c"
 }
 # Joins the network; the address comes after, as on Ethernet
+# (the network the Quick Menu sets is in $WIFI_CONF, so that one comes first).
+# With no network set, wpa_supplicant still runs, for the Quick Menu's scan;
+# returns 1 then: no address to ask for yet.
 wifi_join() {
-	if [ -f "$WPA_CONF" ]; then conf=$WPA_CONF; ssid="(wpa_supplicant.conf)"
-	elif [ -n "$WIFI_SSID" ]; then conf=; ssid=$WIFI_SSID
-	else log "  $1: WiFi, but no network set: write WIFI_SSID and WIFI_PSK in $WIFI_CONF"; return 1
+	if [ -n "$WIFI_SSID" ]; then conf=; ssid=$WIFI_SSID
+	elif [ -f "$WPA_CONF" ]; then conf=$WPA_CONF; ssid="(wpa_supplicant.conf)"
+	else conf=; ssid=
+		log "  $1: WiFi, but no network set: pick one in the Quick Menu (Network), or write WIFI_SSID and WIFI_PSK in $WIFI_CONF"
 	fi
 	echo "$ssid" > "$TMP/wifi.$1"
 	if w=$(wpa_cmd); then
 		[ -n "$conf" ] || conf=$(wpa_conf_for "$1")
-		log "  $1: joining $ssid"
+		[ -n "$ssid" ] && log "  $1: joining $ssid"
 		# nl80211 first, the old wireless extensions for vendor drivers
 		act "$w" -B -i "$1" -c "$conf" -P "$TMP/wpa_supplicant.$1.pid" -D nl80211,wext
+		[ -n "$ssid" ]
+	elif [ -z "$ssid" ]; then
+		log "  $1: no wpa_supplicant on the console: no scans either"
+		return 1
 	elif [ -z "$WIFI_PSK" ] && [ -z "$conf" ] && command -v iwconfig >/dev/null 2>&1; then
 		log "  $1: open network $ssid (iwconfig, no wpa_supplicant)"
 		act iwconfig "$1" essid "$WIFI_SSID"
@@ -410,6 +422,14 @@ net_up() { # an interface of a USB device: address, route, DNS
 			return
 		fi
 	fi
+	net_addr "$1"
+	echo "net $1" >> "$STATE.net"
+	if [ "$ETH_SERVICES" = 1 ] && [ -x "$WEBMAN" ] && ! pidof miaui-web-manager >/dev/null 2>&1; then
+		log "  web manager on (ETH_SERVICES=1)"
+		[ "$DRY" = 1 ] || (trap - HUP PIPE; exec "$WEBMAN" > /dev/null 2>&1 < /dev/null) &
+	fi
+}
+net_addr() { # a static address, or udhcpc (the $ETH_* in use: Ethernet's or WiFi's)
 	if [ -n "$ETH_IP" ]; then
 		log "  $1: static $ETH_IP/$ETH_MASK (from $ETH_CONF)"
 		act ifconfig "$1" "$ETH_IP" netmask "$ETH_MASK" up
@@ -422,10 +442,81 @@ net_up() { # an interface of a USB device: address, route, DNS
 	else
 		log "  $1: no DHCP client (udhcpc) on the console: set a static address in $ETH_CONF / $WIFI_CONF"
 	fi
-	echo "net $1" >> "$STATE.net"
-	if [ "$ETH_SERVICES" = 1 ] && [ -x "$WEBMAN" ] && ! pidof miaui-web-manager >/dev/null 2>&1; then
-		log "  web manager on (ETH_SERVICES=1)"
-		[ "$DRY" = 1 ] || (trap - HUP PIPE; exec "$WEBMAN" > /dev/null 2>&1 < /dev/null) &
+}
+
+# ---- WiFi from the Quick Menu ---------------------------------------------
+
+wifi_ifaces() { # the WiFi interfaces up now
+	for f in "$TMP"/wifi.*; do
+		[ -f "$f" ] || continue
+		i=${f##*/wifi.}
+		[ -e "$SYS/class/net/$i" ] && echo "$i"
+	done
+}
+ctrl_dir() { # wpa_supplicant's control sockets, as its conf sets them
+	c=$(sed -n 's/^ctrl_interface=\(DIR=\)\{0,1\}\([^ ]*\).*/\2/p' "$1" 2>/dev/null | head -n 1)
+	echo "${c:-$TMP/wpa_supplicant}"
+}
+running_conf() { # the conf the interface's wpa_supplicant was started with
+	if [ -f "$TMP/wpa_supplicant.$1.conf" ]; then echo "$TMP/wpa_supplicant.$1.conf"; else echo "$WPA_CONF"; fi
+}
+wpa_cli_cmd() {
+	command -v wpa_cli 2>/dev/null && return 0
+	for b in $BINDIRS; do [ -x "$b/wpa_cli" ] && { echo "$b/wpa_cli"; return 0; }; done
+	return 1
+}
+
+# wifi-scan: the networks around, wpa_cli's scan_results into $TMP/wifi-scan
+# (bssid, frequency, signal, flags, ssid; tab-separated, a header first)
+wifi_scan() {
+	i=$(wifi_ifaces | head -n 1)
+	[ -n "$i" ] || { log "wifi-scan: no WiFi interface"; return 2; }
+	c=$(wpa_cli_cmd) || { log "wifi-scan: no wpa_cli"; return 3; }
+	d=$(ctrl_dir "$(running_conf "$i")")
+	log "wifi-scan on $i"
+	"$c" -p "$d" -i "$i" scan >/dev/null 2>&1 || { log "  wpa_supplicant not answering on $i"; return 4; }
+	sleep "${USBHOST_SCAN_WAIT:-4}"
+	"$c" -p "$d" -i "$i" scan_results > "$TMP/wifi-scan.new" 2>/dev/null || return 4
+	mv -f "$TMP/wifi-scan.new" "$TMP/wifi-scan"
+	log "  $(($(wc -l < "$TMP/wifi-scan") - 1)) networks"
+}
+
+# a value in single quotes, for $WIFI_CONF ('\'' inside)
+quote() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
+
+# wifi-set: the network the Quick Menu picked ($WIFI_NEW_SSID, $WIFI_NEW_PSK,
+# $WIFI_NEW_HIDDEN: in the environment, not on a command line ps shows) into
+# $WIFI_CONF, keeping its other lines; then each WiFi interface joins it
+wifi_set() {
+	[ -n "$WIFI_NEW_SSID" ] || { log "wifi-set: no SSID"; return 1; }
+	log "wifi-set: $WIFI_NEW_SSID"
+	mkdir -p "$(dirname "$WIFI_CONF")"
+	(umask 077; {
+		grep -vE '^[[:space:]]*(WIFI_SSID|WIFI_PSK|WIFI_HIDDEN)=' "$WIFI_CONF" 2>/dev/null
+		echo "WIFI_SSID=$(quote "$WIFI_NEW_SSID")"
+		[ -n "$WIFI_NEW_PSK" ] && echo "WIFI_PSK=$(quote "$WIFI_NEW_PSK")"
+		if [ "$WIFI_NEW_HIDDEN" = 1 ]; then echo "WIFI_HIDDEN=1"; fi
+	} > "$WIFI_CONF.new") && mv -f "$WIFI_CONF.new" "$WIFI_CONF"
+	sync
+	for i in $(wifi_ifaces); do wifi_restart "$i"; done
+	write_state
+}
+# wpa_supplicant again, on the new network; DHCP asked again at once
+wifi_restart() {
+	pid=$(cat "$TMP/wpa_supplicant.$1.pid" 2>/dev/null)
+	if [ -n "$pid" ]; then
+		act kill "$pid"
+		t=0; while [ $t -lt 3 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; t=$((t + 1)); done
+	fi
+	rm -f "$TMP/wpa_supplicant.$1.pid"
+	eth_conf; wifi_conf
+	ETH_IP=$WIFI_IP ETH_MASK=$WIFI_MASK ETH_GW=$WIFI_GW ETH_DNS=$WIFI_DNS ETH_SERVICES=$WIFI_SERVICES
+	wifi_join "$1" || return 0
+	dpid=$(cat "$TMP/udhcpc.$1.pid" 2>/dev/null)
+	if [ -n "$dpid" ] && { [ "$DRY" = 1 ] || kill -0 "$dpid" 2>/dev/null; }; then
+		act kill -USR1 "$dpid" # renew: ask now
+	else
+		net_addr "$1"
 	fi
 }
 net_check() { # waits a little for the device's interface to appear
@@ -595,6 +686,8 @@ eject)
 	write_state
 	;;
 status) cat "$STATE" 2>/dev/null ;;
+wifi-scan) wifi_scan ;;
+wifi-set) wifi_set ;;
 deconfig|bound|renew|leasefail|nak) dhcp_event "$1" ;; # from udhcpc
-*) echo "usage: $0 [run|once|eject|status]" >&2; exit 1 ;;
+*) echo "usage: $0 [run|once|eject|status|wifi-scan|wifi-set]" >&2; exit 1 ;;
 esac
