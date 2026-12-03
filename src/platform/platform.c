@@ -283,32 +283,42 @@ static void draw_cached_quad(GLuint vbo, GLuint texture) {
 // -------------------------------------------------------------------------
 
 static SDL_Joystick *joystick;
+static SDL_JoystickID joystick_id = -1;
+
+// SDL's Linux GUIDs start with the input bus type: a pad on USB (0x03) or
+// Bluetooth (0x05) is an external one; the built-in gpio pad is on neither
+int PLAT_isExternalJoystick(int device_index) {
+    SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(device_index);
+    int bus = guid.data[0] | (guid.data[1] << 8);
+    return bus == 0x03 || bus == 0x05;
+}
+
+int PLAT_internalJoystick(void) {
+    return joystick ? joystick_id : -1;
+}
 
 void PLAT_initInput(void) {
     printf("[initInput] SDL_NumJoysticks: %u\n", SDL_NumJoysticks());
 
-    if( SDL_NumJoysticks() < 1 )
-    {
-        printf( "[initInput] Warning: No joysticks connected!\n" );
+    // the built-in pad: the first joystick that isn't USB or Bluetooth (a
+    // USB pad plugged in at boot can come before it); external ones are
+    // opened by PAD_poll as SDL announces them
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        printf("[initInput] JOY%i: %s%s\n", i, SDL_JoystickNameForIndex(i), PLAT_isExternalJoystick(i) ? " (external)" : "");
+        if (joystick || PLAT_isExternalJoystick(i)) continue;
+        joystick = SDL_JoystickOpen(i);
+        if (joystick) joystick_id = SDL_JoystickInstanceID(joystick);
+        else printf("[initInput] Warning: Unable to open game controller! SDL Error: %s\n", SDL_GetError());
     }
-    else
-    {
-        //Load joystick
-        printf("[initInput] JOY0: %s\n", SDL_JoystickNameForIndex(0));
-        joystick = SDL_JoystickOpen( 0 );
-
-        if( joystick == NULL )
-        {
-            printf( "[initInput] Warning: Unable to open game controller! SDL Error: %s\n", SDL_GetError() );
-        }
-    }
+    if (!joystick) printf("[initInput] Warning: No built-in joystick!\n");
 }
 
 
 void PLAT_quitInput(void) {
-    SDL_JoystickClose(joystick);
+    if (joystick) SDL_JoystickClose(joystick);
     SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
     joystick = NULL;
+    joystick_id = -1;
 }
 
 // -------------------------------------------------------------------------
@@ -687,7 +697,10 @@ void PLAT_uiFill(SDL_Surface* dst, const SDL_Rect* rect, SDL_Color color, int op
 
 SDL_Surface* PLAT_initVideo(void) {
 	printf("PLAT_initVideo start\n");
-	SDL_Init(SDL_INIT_VIDEO|SDL_INIT_JOYSTICK);
+	// udevd doesn't run here: SDL watches /dev/input itself (inotify), so
+	// USB pads plugged in later are seen
+	setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
+	SDL_Init(SDL_INIT_VIDEO|SDL_INIT_JOYSTICK|SDL_INIT_GAMECONTROLLER);
 	SDL_ShowCursor(0);
 
 	// Request OpenGL ES 2.0 context
