@@ -117,6 +117,7 @@ static struct {
         int rc; // its exit code, for the message when it fails
     } usb;
     char drive[64]; // the USB stick's mounted partitions, "sda1, sda2"; empty: none
+    char eth[64]; // USB Ethernet: "eth0 192.168.1.50"; empty: none
     uint32_t drive_at;
     char dialog[256]; // a confirmation put together on the spot
     struct { int year, month, day, hour, minute, second, cursor; } clock; // cursor: a place in qm_clockOrder()
@@ -254,20 +255,26 @@ static void qm_startUSB(int row) {
 // The partitions usbhostd.sh has mounted, from its state file; returns 1
 // if that changed
 static int qm_readDrive(void) {
-    char was[sizeof(qm.drive)];
-    snprintf(was, sizeof(was), "%s", qm.drive);
-    qm.drive[0] = '\0';
+    char was[sizeof(qm.drive) + sizeof(qm.eth)];
+    snprintf(was, sizeof(was), "%s|%s", qm.drive, qm.eth);
+    qm.drive[0] = qm.eth[0] = '\0';
     FILE* f = fopen(QM_USBHOST_STATE, "r");
     if (f) {
-        char line[256], part[32];
+        char line[256], part[32], ip[INET_ADDRSTRLEN] = "";
         while (fgets(line, sizeof(line), f)) {
-            if (sscanf(line, "mount %31s", part) != 1) continue;
-            size_t n = strlen(qm.drive);
-            snprintf(qm.drive + n, sizeof(qm.drive) - n, "%s%s", n ? ", " : "", part);
+            if (sscanf(line, "mount %31s", part) == 1) {
+                size_t n = strlen(qm.drive);
+                snprintf(qm.drive + n, sizeof(qm.drive) - n, "%s%s", n ? ", " : "", part);
+            }
+            // the first adapter only: "net eth0 192.168.1.50" (no IP yet: "net eth0")
+            else if (!qm.eth[0] && sscanf(line, "net %31s %15s", part, ip) >= 1)
+                snprintf(qm.eth, sizeof(qm.eth), "%s", ip[0] ? ip : T(STR_QM_INFO_NO_IP_SHORT));
         }
         fclose(f);
     }
-    return strcmp(was, qm.drive) != 0;
+    char is[sizeof(was)];
+    snprintf(is, sizeof(is), "%s|%s", qm.drive, qm.eth);
+    return strcmp(was, is) != 0;
 }
 
 // usbhostd.sh eject: sync and unmount. A few seconds at most (the sync), so
@@ -856,8 +863,12 @@ static void qm_drawUSBInfo(SDL_Surface* dst, int y) {
     int mode = USB_getMode();
     char line[128];
     if (mode == USB_MODE_NONE) {
-        if (!qm.drive[0]) return;
-        snprintf(line, sizeof(line), T(STR_QM_INFO_DRIVE), qm.drive);
+        if (!qm.drive[0] && !qm.eth[0]) return;
+        // "Ethernet: 192.168.1.50  ·  USB drive: sda1  ·  /tmp/usb", either part alone
+        char eth[64] = "", drive[64] = "";
+        if (qm.eth[0]) snprintf(eth, sizeof(eth), T(STR_QM_INFO_ETH), qm.eth);
+        if (qm.drive[0]) snprintf(drive, sizeof(drive), T(STR_QM_INFO_DRIVE), qm.drive);
+        snprintf(line, sizeof(line), "%s%s%s", eth, eth[0] && drive[0] ? "  ·  " : "", drive);
     }
     else if (mode == USB_MODE_ADB) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_ADB));
     else if (!qm.ip[0]) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_NO_IP));

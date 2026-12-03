@@ -78,5 +78,40 @@ sh "$D" once
 sh "$D" eject
 check "eject: sync + umount" "umount $T/tmp/usb/sda1\$" "$T/tmp/usbhostd.log"
 
+# 8. a USB Ethernet adapter (vendor class), DHCP
+mkdir -p "$T/bin" "$T/sys/class/net/eth0"
+printf '#!/bin/sh\n' > "$T/bin/udhcpc"; chmod +x "$T/bin/udhcpc"
+dev 1-3 0bda 8153 ff "USB 10/100/1000 LAN"
+ln -s "$T/sys/devices/xhci/usb1/1-3/1-3:1.0" "$T/sys/class/net/eth0/device"
+PATH="$T/bin:$PATH" sh "$D" once
+check "ethernet: interface found" 'network interface eth0' "$T/tmp/usbhostd.log"
+check "ethernet: brought up" 'ifconfig eth0 up' "$T/tmp/usbhostd.log"
+check "ethernet: udhcpc with this script as hook" "udhcpc -i eth0 -b .* -s .*usbhostd.sh" "$T/tmp/usbhostd.log"
+check "state: net line" '^net eth0' "$T/tmp/usbhost.state"
+
+# 9. udhcpc gets a lease and calls back
+interface=eth0 ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns="1.1.1.1 8.8.8.8" sh "$D" bound
+check "dhcp: address set" 'ifconfig eth0 192.168.1.50 netmask 255.255.255.0 up' "$T/tmp/usbhostd.log"
+check "dhcp: default route" 'route add default gw 192.168.1.1 dev eth0' "$T/tmp/usbhostd.log"
+check "dhcp: DNS" 'DNS: 1.1.1.1 8.8.8.8' "$T/tmp/usbhostd.log"
+
+# 10. a second adapter with a static address from ethernet.conf
+mkdir -p "$T/sys/class/net/eth1"
+printf 'ETH_IP=10.0.0.9\nETH_GW=10.0.0.1\nETH_DNS=9.9.9.9\n' > "$T/eth.conf"
+dev 1-4 0b95 772b ff "AX88772B"
+ln -s "$T/sys/devices/xhci/usb1/1-4/1-4:1.0" "$T/sys/class/net/eth1/device"
+USBHOST_ETH_CONF=$T/eth.conf sh "$D" once
+check "static: address" 'ifconfig eth1 10.0.0.9 netmask 255.255.255.0 up' "$T/tmp/usbhostd.log"
+check "static: route" 'route add default gw 10.0.0.1 dev eth1' "$T/tmp/usbhostd.log"
+
+# 11. the DHCP adapter is pulled out: its udhcpc stops
+echo 4242 > "$T/tmp/udhcpc.eth0.pid"
+rm "$T/sys/bus/usb/devices/1-3" "$T/sys/class/net/eth0/device"; rmdir "$T/sys/class/net/eth0"
+sh "$D" once
+check "unplug: udhcpc stopped" 'kill 4242' "$T/tmp/usbhostd.log"
+check "unplug: interface gone" 'eth0 gone' "$T/tmp/usbhostd.log"
+if grep -q '^net eth0' "$T/tmp/usbhost.state"; then echo "FAIL unplug: eth0 still in state"; fail=1; else echo "ok   unplug: eth0 gone from state"; fi
+check "state: eth1 kept" '^net eth1' "$T/tmp/usbhost.state"
+
 [ $fail = 0 ] && echo "all passed" || { echo "--- log:"; cat "$T/tmp/usbhostd.log"; }
 exit $fail

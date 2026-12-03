@@ -112,6 +112,14 @@ run cat "$R/proc/filesystems"
 echo "-- /sys/module (built-in USB, sound and input drivers have a folder here):"
 ls "$R/sys/module" 2>&1 | grep -iE 'usb|snd|hid|xpad|joy|uinput|storage|uas|acm|serial|8188|8192|8723|bt|rtl|cfg80211' | tr '\n' ' '; echo
 
+sec "4b. network: DHCP client and interfaces"
+echo "udhcpc in PATH: $(command -v udhcpc || echo no)"
+for bb in busybox /usr/sbin/busybox-udhcpd; do
+	echo "$bb applets with dhcp: $("$bb" --list 2>/dev/null | grep -i dhcp | tr '\n' ' ')"
+done
+run ifconfig -a
+run ls -l "$R/etc/resolv.conf"
+
 sec "5. audio hardware"
 run aplay -l
 run arecord -l

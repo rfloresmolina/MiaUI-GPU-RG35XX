@@ -94,6 +94,8 @@ X(STR_QM_DESC_USB_EJECT, "Writes out what's pending and unmounts the USB\nstick,
 X(STR_QM_EJECT_DONE, "USB drive ejected.\n\nYou can unplug it now.")
 X(STR_QM_EJECT_BUSY, "The USB drive is in use\nand stays mounted.\n\nClose what's using it and try again.")
 X(STR_QM_INFO_DRIVE, "USB drive: %s  ·  /tmp/usb")
+X(STR_QM_INFO_ETH, "Ethernet: %s")
+X(STR_QM_INFO_NO_IP_SHORT, "waiting for an IP...")
 X(STR_QM_SET, "SET")
 X(STR_QM_12_HOUR, "12 HOUR")
 X(STR_QM_24_HOUR, "24 HOUR")
