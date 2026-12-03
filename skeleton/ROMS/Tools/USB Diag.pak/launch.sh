@@ -175,6 +175,27 @@ if [ "$PLUG_WAIT" -gt 0 ]; then
 	dmesg 2>/dev/null | tail -n +"$((DMESG_BEFORE + 1))"
 fi
 
+sec "11. usbhostd: state, its log, the network it set up"
+run cat "$R/tmp/usbhost.state"
+echo "-- /tmp/usbhostd.log (last 150 lines):"
+tail -n 150 "$R/tmp/usbhostd.log" 2>&1
+echo "-- WiFi and DHCP processes:"
+ps 2>/dev/null | grep -E 'wpa_supplicant|udhcpc|usbhostd' | grep -v grep
+for f in "$R"/tmp/wifi.*; do [ -f "$f" ] && echo "${f##*/}: $(cat "$f")"; done
+[ -f "$R/tmp/wifi-scan" ] && { echo "-- last scan:"; cat "$R/tmp/wifi-scan"; }
+for c in wpa_cli /usr/sbin/wpa_cli; do
+	command -v "$c" >/dev/null 2>&1 || continue
+	for i in $(ls "$R/tmp/wpa_supplicant" 2>/dev/null); do echo "-- wpa_cli status $i:"; "$c" -p "$R/tmp/wpa_supplicant" -i "$i" status 2>&1; done
+	break
+done
+echo "-- /userdata/Profile confs (passwords hidden):"
+for f in ethernet.conf wifi.conf; do
+	[ -f "$R/userdata/Profile/$f" ] && { echo "$f:"; sed 's/^\([[:space:]]*WIFI_PSK=\).*/\1(hidden)/' "$R/userdata/Profile/$f" | { cat -A 2>/dev/null || cat; } | head -20; }
+done
+ls "$R/userdata/Profile/modules" "$R/userdata/Profile/firmware" "$R/userdata/Profile/bin" 2>&1
+run route -n
+run cat "$R/tmp/resolv.conf"
+
 sec "10. kernel log: USB lines since boot"
 dmesg 2>/dev/null | grep -iE 'usb|otg|vbus|umonitor|xhci|dwc3|hid|input:|snd|midi|charger|wall' | tail -150
 
