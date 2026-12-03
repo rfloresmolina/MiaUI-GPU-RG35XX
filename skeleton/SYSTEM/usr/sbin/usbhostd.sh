@@ -16,8 +16,22 @@
 #                    router and DNS become the console's. Unplugged -> its
 #                    udhcpc stops. The web manager starts on it only if
 #                    $ETH_CONF says ETH_SERVICES=1 (a LAN isn't a USB cable).
+#   WiFi             a USB WiFi dongle: its driver is loaded (below), then
+#                    wpa_supplicant joins the network in $WIFI_CONF (or a
+#                    whole $WPA_CONF) and the interface gets an address like
+#                    an Ethernet one. Drivers in this kernel: RTL8188EUS
+#                    (8188eu.ko), RTL8723BU (8723bu.ko); any other with a
+#                    module built for this kernel.
+#   ff/5d XInput     Xbox 360 style pads and 2.4 GHz receivers (8BitDo, 360
+#                    wireless clones) whose maker xpad does not know: they
+#                    are handed to xpad by id (new_id), on its pad interface.
 #   03 HID, 02/0a CDC, 09 hub: built into the kernel, only logged
-#   e0 Bluetooth, ff vendor (WiFi...): logged, nothing loaded yet
+#   e0 Bluetooth: nothing (use pads with a 2.4 GHz USB receiver instead)
+#
+# A device that no driver took is looked up in the modules ($MODDIRS): the
+# .ko whose aliases name its vid:pid is loaded, with what it depends on. So
+# a driver is added by copying its .ko to /userdata/Profile/modules. Firmware
+# that a driver asks for is looked for in $FW_DIR (firmware_class's path).
 #
 # The port is left alone while usbnet.sh has it in a device mode (adb, net:
 # /tmp/usb_mode) or in "link" (usblink_host.py drives the other console).
@@ -28,8 +42,9 @@
 # kernel report that devices plugged at boot need re-plugging. USBHOST_KICK=0
 # turns that off.
 #
-# State for minui and tools: $STATE, "dev <bus id> <vid:pid> <classes> <name>"
-# and "mount <partition> <dir> <fs>" lines, rewritten on every change.
+# State for minui and tools: $STATE, "dev <bus id> <vid:pid> <classes> <name>",
+# "mount <partition> <dir> <fs>", "net <interface> <ip>" and "wifi <interface>
+# <ssid>" lines, rewritten on every change.
 # Log: /tmp/usbhostd.log. Nothing is written to the SD card.
 #
 #   usbhostd.sh          the daemon (S09usbhost starts it)
@@ -49,6 +64,9 @@ KICK=${USBHOST_KICK:-1}
 MNT=${USBHOST_MNT:-$TMP/usb}
 MODDIRS=${USBHOST_MODDIRS:-"/lib/modules/$(uname -r) /lib/modules /userdata/Profile/modules"}
 ETH_CONF=${USBHOST_ETH_CONF:-/userdata/Profile/ethernet.conf}
+WIFI_CONF=${USBHOST_WIFI_CONF:-/userdata/Profile/wifi.conf}
+WPA_CONF=${USBHOST_WPA_CONF:-/userdata/Profile/wpa_supplicant.conf}
+FW_DIR=${USBHOST_FW:-/userdata/Profile/firmware}
 LOG=$TMP/usbhostd.log
 STATE=$TMP/usbhost.state
 SEEN=$TMP/usbhost.seen # bus ids handled, so each device is handled once
@@ -56,6 +74,8 @@ MON=$SYS/monitor/usb_port
 MODE_FILE=$TMP/usb_mode
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 WEBMAN=$(dirname "$SELF")/miaui-web-manager
+# where else a wpa_supplicant may be: next to this script, or on the SD
+BINDIRS=${USBHOST_BINDIRS:-"$(dirname "$SELF") /userdata/Profile/bin"}
 
 log() { echo "$(date +%H:%M:%S) $*" >> "$LOG"; }
 
@@ -116,6 +136,82 @@ load_usb_audio() {
 			continue
 		}
 		act insmod "$f" || return 1
+	done
+}
+
+# ---- drivers by id -------------------------------------------------------
+
+# Did a driver take any interface of the device?
+claimed() {
+	for i in "$SYS/bus/usb/devices/$1"/"$1":*; do
+		[ -e "$i/driver" ] && return 0
+	done
+	return 1
+}
+upper() { echo "$1" | tr a-f A-F; }
+# The .ko in $MODDIRS whose aliases name usb vid:pid ("alias=usb:v0BDAp8179d*")
+module_for() {
+	pat="alias=usb:v$(upper "$1")p$(upper "$2")d"
+	for d in $MODDIRS; do
+		f=$(find "$d" -name '*.ko' 2>/dev/null | while read -r k; do grep -q "$pat" "$k" && { echo "$k"; break; }; done)
+		[ -n "$f" ] && { echo "$f"; return 0; }
+	done
+	return 1
+}
+# insmod a .ko, after the modules its "depends=" names (a subshell per level:
+# sh has no local variables)
+load_ko() {
+	name=$(basename "$1" .ko | tr - _)
+	loaded "$name" && return 0
+	deps=$(tr '\0' '\n' < "$1" 2>/dev/null | sed -n 's/^depends=//p' | head -n 1 | tr , ' ')
+	for dep in $deps; do
+		loaded "$dep" && continue
+		f=$(findmod "$dep" || findmod "$(echo "$dep" | tr _ -)") || { log "  $dep (needed by $name) not found in: $MODDIRS"; return 1; }
+		( load_ko "$f" ) || return 1
+	done
+	act insmod "$1"
+}
+# A device no driver took: its module, if there is one
+load_driver() {
+	claimed "$1" && return 0
+	[ "$DRY" = 1 ] || sleep 1 # built-in drivers bind right after enumeration
+	claimed "$1" && return 0
+	d=$SYS/bus/usb/devices/$1
+	f=$(module_for "$(attr "$d" idVendor)" "$(attr "$d" idProduct)") || return 1
+	log "  driver for it: $f"
+	load_ko "$f"
+}
+
+# ---- XInput pads ----------------------------------------------------------
+#
+# xpad (built in) takes Xbox 360 pads only from the makers it lists. Others
+# (8BitDo receivers in X mode, 360 wireless clones, newer PowerA...) carry
+# the same interface (class ff, subclass 5d, protocol 01 wired / 81 wireless):
+# xpad is given their vid:pid, then lets go of the device's other interfaces
+# (headset, plugin, security), which it would otherwise also take.
+
+xinput_ifaces() { # the pad interfaces of a device
+	for i in "$SYS/bus/usb/devices/$1"/"$1":*; do
+		[ "$(attr "$i" bInterfaceClass)" = ff ] && [ "$(attr "$i" bInterfaceSubClass)" = 5d ] || continue
+		case "$(attr "$i" bInterfaceProtocol)" in 01|81) echo "${i##*/}";; esac
+	done
+}
+xpad_bind() {
+	x=$SYS/bus/usb/drivers/xpad
+	[ -d "$x" ] || { log "  XInput pad, but no xpad driver in this kernel"; return 0; }
+	pads=$(xinput_ifaces "$1")
+	for i in $pads; do [ -e "$SYS/bus/usb/devices/$1/$i/driver" ] && { log "  XInput pad: xpad has it"; return 0; }; done
+	d=$SYS/bus/usb/devices/$1
+	log "  XInput pad unknown to xpad: adding its id"
+	if [ "$DRY" = 1 ]; then log "\$ echo $(attr "$d" idVendor) $(attr "$d" idProduct) ff > $x/new_id"
+	else echo "$(attr "$d" idVendor) $(attr "$d" idProduct) ff" > "$x/new_id" 2>/dev/null || log "  -> new_id refused"; fi
+	for i in "$d"/"$1":*; do
+		n=${i##*/}
+		echo "$pads" | grep -qx "$n" && continue
+		case "$(readlink "$i/driver" 2>/dev/null)" in
+			*/xpad) if [ "$DRY" = 1 ]; then log "\$ echo $n > $x/unbind"; else echo "$n" > "$x/unbind"; fi
+				log "  $n is not a pad: unbound";;
+		esac
 	done
 }
 
@@ -215,6 +311,67 @@ eth_conf() {
 	[ -f "$ETH_CONF" ] && . "$ETH_CONF"
 }
 
+# ---- WiFi -----------------------------------------------------------------
+#
+# $WIFI_CONF (shell syntax; quote values with spaces or symbols):
+#   WIFI_SSID='Mi red'   WIFI_PSK='la clave'   (no WIFI_PSK: an open network)
+#   WIFI_HIDDEN=1               the network does not broadcast its name
+#   WIFI_COUNTRY=CL             regulatory country (channels 12-13...)
+#   WIFI_IP= WIFI_MASK= WIFI_GW= WIFI_DNS=   a static address instead of DHCP
+#   WIFI_SERVICES=1             also start the web manager
+# Several networks, WPA-Enterprise...: a whole wpa_supplicant.conf in $WPA_CONF
+# is used as it is instead.
+
+wifi_conf() {
+	WIFI_SSID= WIFI_PSK= WIFI_HIDDEN=0 WIFI_COUNTRY= WIFI_SERVICES=0
+	WIFI_IP= WIFI_MASK=255.255.255.0 WIFI_GW= WIFI_DNS=
+	[ -f "$WIFI_CONF" ] && . "$WIFI_CONF"
+}
+is_wifi() { [ -d "$SYS/class/net/$1/wireless" ] || [ -e "$SYS/class/net/$1/phy80211" ]; }
+wpa_cmd() {
+	command -v wpa_supplicant 2>/dev/null && return 0
+	for b in $BINDIRS; do [ -x "$b/wpa_supplicant" ] && { echo "$b/wpa_supplicant"; return 0; }; done
+	return 1
+}
+# The SSID as hex: any name works, quotes and all
+hexof() { printf %s "$1" | od -An -tx1 | tr -d ' \n'; }
+wpa_conf_for() { # wpa_supplicant.conf from $WIFI_CONF, readable by root only
+	c=$TMP/wpa_supplicant.$1.conf
+	(umask 077; {
+		echo "ctrl_interface=$TMP/wpa_supplicant"
+		[ -n "$WIFI_COUNTRY" ] && echo "country=$WIFI_COUNTRY"
+		echo "network={"
+		echo "	ssid=$(hexof "$WIFI_SSID")"
+		[ "$WIFI_HIDDEN" = 1 ] && echo "	scan_ssid=1"
+		if [ -z "$WIFI_PSK" ]; then echo "	key_mgmt=NONE"
+		elif [ ${#WIFI_PSK} = 64 ] && ! echo "$WIFI_PSK" | grep -q '[^0-9a-fA-F]'; then echo "	psk=$WIFI_PSK"
+		else echo "	psk=\"$WIFI_PSK\""
+		fi
+		echo "}"
+	} > "$c")
+	echo "$c"
+}
+# Joins the network; the address comes after, as on Ethernet
+wifi_join() {
+	if [ -f "$WPA_CONF" ]; then conf=$WPA_CONF; ssid="(wpa_supplicant.conf)"
+	elif [ -n "$WIFI_SSID" ]; then conf=; ssid=$WIFI_SSID
+	else log "  $1: WiFi, but no network set: write WIFI_SSID and WIFI_PSK in $WIFI_CONF"; return 1
+	fi
+	echo "$ssid" > "$TMP/wifi.$1"
+	if w=$(wpa_cmd); then
+		[ -n "$conf" ] || conf=$(wpa_conf_for "$1")
+		log "  $1: joining $ssid"
+		# nl80211 first, the old wireless extensions for vendor drivers
+		act "$w" -B -i "$1" -c "$conf" -P "$TMP/wpa_supplicant.$1.pid" -D nl80211,wext
+	elif [ -z "$WIFI_PSK" ] && [ -z "$conf" ] && command -v iwconfig >/dev/null 2>&1; then
+		log "  $1: open network $ssid (iwconfig, no wpa_supplicant)"
+		act iwconfig "$1" essid "$WIFI_SSID"
+	else
+		log "  $1: no wpa_supplicant on the console (put one in /userdata/Profile/bin)"
+		return 1
+	fi
+}
+
 # The network interfaces that belong to a USB device
 ifaces_of() {
 	for n in "$SYS"/class/net/*; do
@@ -244,6 +401,15 @@ resolv() { # nameservers into /tmp/resolv.conf (/etc/resolv.conf links there)
 net_up() { # an interface of a USB device: address, route, DNS
 	eth_conf
 	act ifconfig "$1" up
+	if is_wifi "$1"; then
+		# the WiFi settings in the Ethernet names, for what follows
+		wifi_conf
+		ETH_IP=$WIFI_IP ETH_MASK=$WIFI_MASK ETH_GW=$WIFI_GW ETH_DNS=$WIFI_DNS ETH_SERVICES=$WIFI_SERVICES
+		if ! wifi_join "$1"; then # no network to join: no address to ask for
+			echo "net $1" >> "$STATE.net"
+			return
+		fi
+	fi
 	if [ -n "$ETH_IP" ]; then
 		log "  $1: static $ETH_IP/$ETH_MASK (from $ETH_CONF)"
 		act ifconfig "$1" "$ETH_IP" netmask "$ETH_MASK" up
@@ -254,7 +420,7 @@ net_up() { # an interface of a USB device: address, route, DNS
 		# its events come back to this script (dhcp_event)
 		act $c -i "$1" -b -t 5 -T 3 -A 20 -p "$TMP/udhcpc.$1.pid" -s "$SELF" -x hostname:rg35xx
 	else
-		log "  $1: no DHCP client (udhcpc) on the console: set ETH_IP in $ETH_CONF"
+		log "  $1: no DHCP client (udhcpc) on the console: set a static address in $ETH_CONF / $WIFI_CONF"
 	fi
 	echo "net $1" >> "$STATE.net"
 	if [ "$ETH_SERVICES" = 1 ] && [ -x "$WEBMAN" ] && ! pidof miaui-web-manager >/dev/null 2>&1; then
@@ -270,6 +436,7 @@ net_check() { # waits a little for the device's interface to appear
 		sleep 1; t=$((t + 1))
 	done
 	for i in $ifs; do
+		case $i in p2p*) continue;; esac # WiFi Direct twin of a Realtek wlan0
 		log "  network interface $i"
 		net_up "$i"
 	done
@@ -285,9 +452,12 @@ net_gone() {
 net $i"
 			continue
 		fi
-		pid=$(cat "$TMP/udhcpc.$i.pid" 2>/dev/null)
-		[ -n "$pid" ] && act kill "$pid"
-		rm -f "$TMP/udhcpc.$i.pid"
+		for p in udhcpc wpa_supplicant; do
+			pid=$(cat "$TMP/$p.$i.pid" 2>/dev/null)
+			[ -n "$pid" ] && act kill "$pid"
+			rm -f "$TMP/$p.$i.pid"
+		done
+		rm -f "$TMP/wpa_supplicant.$i.conf" "$TMP/wifi.$i"
 		log "  $i gone"
 	done < "$STATE.net"
 	printf '%s\n' "$keep" | sed '/^$/d' > "$STATE.net"
@@ -324,6 +494,10 @@ handle() { # a device just seen
 	cls=$(classes "$1")
 	name=$(echo "$(attr "$d" manufacturer) $(attr "$d" product)" | sed 's/^ *//;s/ *$//')
 	log "plugged: $1 $(attr "$d" idVendor):$(attr "$d" idProduct) classes [$cls] \"$name\" (${d##*/}, $(attr "$d" speed) Mb/s, $(attr "$d" bMaxPower))"
+	if [ -n "$(xinput_ifaces "$1")" ]; then
+		xpad_bind "$1"
+		return
+	fi
 	for c in $cls; do
 		case $c in
 			08) mount_storage "$1";;
@@ -331,11 +505,15 @@ handle() { # a device just seen
 			03) log "  HID: the kernel's own driver (pads: /dev/input/js*, event*)";;
 			02|0a) log "  CDC: cdc-acm is built in (/dev/ttyACM*)";;
 			09) ;;
-			e0) log "  Bluetooth: btusb is not in this kernel";;
-			ff) log "  vendor class (WiFi dongles, some pads): nothing loaded";;
+			e0) log "  Bluetooth: no Bluetooth stack on MiaUI (pads: use a 2.4 GHz USB receiver)";;
+			ff) ;;
 			*) log "  class $c: nothing to do";;
 		esac
 	done
+	# a WiFi dongle or other device no built-in driver took: its module
+	case " $cls" in *" ff"*|*" e0"*|*" 02"*|*" 0a"*)
+		claimed "$1" || load_driver "$1" || log "  no driver took it, and no module in $MODDIRS names it";;
+	esac
 	# a network adapter shows as vendor (ff) or CDC (02/0a): whatever it is,
 	# what counts is the interface it brings
 	case " $cls" in *" ff"*|*" 02"*|*" 0a"*|*" e0"*) net_check "$1";; esac
@@ -348,7 +526,10 @@ write_state() {
 			echo "dev $n $(attr "$d" idVendor):$(attr "$d" idProduct) $(classes "$n" | tr ' ' ,) $(attr "$d" product)"
 		done
 		cat "$STATE.mounts" 2>/dev/null
-		[ -f "$STATE.net" ] && while read -r _ i; do echo "net $i $(ip_of "$i")"; done < "$STATE.net"
+		[ -f "$STATE.net" ] && while read -r _ i; do
+			echo "net $i $(ip_of "$i")"
+			[ -f "$TMP/wifi.$i" ] && echo "wifi $i $(cat "$TMP/wifi.$i")"
+		done < "$STATE.net"
 	} > "$STATE.new"
 	mv -f "$STATE.new" "$STATE"
 }
@@ -377,6 +558,13 @@ pass() { # one look at the port; returns 0 if something changed
 	return 0
 }
 
+fw_path() { # firmware that drivers ask for: also from the SD
+	p=$SYS/module/firmware_class/parameters/path
+	[ -d "$FW_DIR" ] && [ -e "$p" ] || return 0
+	log "firmware path: $FW_DIR"
+	if [ "$DRY" = 1 ]; then log "\$ echo $FW_DIR > $p"; else echo "$FW_DIR" > "$p"; fi
+}
+
 kick() { # once at start: a device plugged in before boot may need it
 	port_is_host || return
 	[ -n "$(devices)" ] && return
@@ -389,6 +577,7 @@ case "${1:-run}" in
 run)
 	log "start (mnt $MNT, kick $KICK, dry $DRY)"
 	: > "$SEEN"; : > "$STATE.mounts"; : > "$STATE.net"
+	fw_path
 	[ "$KICK" = 1 ] && kick
 	trap 'umount_gone all; write_state; log stop; exit 0' INT TERM
 	n=0

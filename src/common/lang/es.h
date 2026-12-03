@@ -84,6 +84,7 @@
 [STR_QM_EJECT_BUSY] = "El pendrive está en uso\ny sigue montado.\n\nCierra lo que lo usa e inténtalo de nuevo.",
 [STR_QM_INFO_DRIVE] = "Pendrive: %s  ·  /tmp/usb",
 [STR_QM_INFO_ETH] = "Ethernet: %s",
+[STR_QM_INFO_WIFI] = "WiFi: %s",
 [STR_QM_INFO_NO_IP_SHORT] = "esperando IP...",
 [STR_QM_USB_STUCK] = "El puerto USB no responde.\n\nReinicia la consola: arranca\ncon el USB desactivado.",
 [STR_QM_INFO_ADB] = "ADB activo: conecta el cable y usa 'adb shell'",

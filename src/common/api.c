@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
+#include <ctype.h>
 #include <linux/fb.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -13,6 +15,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 
 #include <msettings.h>
@@ -1562,8 +1565,35 @@ static const int ext_ui_ids[16] = {
     [PAD_RETRO_L2] = BTN_ID_L2, [PAD_RETRO_R2] = BTN_ID_R2, [PAD_RETRO_L3] = BTN_ID_L3, [PAD_RETRO_R3] = BTN_ID_R3,
 };
 
+// xpad (the kernel's Xbox 360 driver) gives every pad the same layout, but
+// SDL only knows the vid:pids in its list: a receiver xpad took by id (an
+// 8BitDo in X mode, a 360 wireless clone: usbhostd.sh) is "Generic X-Box pad".
+// Such a pad gets the xpad layout; the d-pad is a hat on wired pads, four
+// buttons (b11-b14) on wireless receivers.
+static void ext_xpadMapping(int index) {
+    if (SDL_IsGameController(index)) return;
+    const char* name = SDL_JoystickNameForIndex(index);
+    char low[128] = "";
+    for (int i = 0; name && name[i] && i < (int)sizeof(low) - 1; i++) low[i] = tolower((unsigned char)name[i]), low[i + 1] = '\0';
+    if (!strstr(low, "x-box") && !strstr(low, "xbox")) return;
+    SDL_Joystick* j = SDL_JoystickOpen(index);
+    if (!j) return;
+    int hat = SDL_JoystickNumHats(j) > 0;
+    int ok = SDL_JoystickNumButtons(j) >= (hat ? 11 : 15) && SDL_JoystickNumAxes(j) >= 6;
+    SDL_JoystickClose(j);
+    if (!ok) return;
+    char guid[64], map[512];
+    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), guid, sizeof(guid));
+    snprintf(map, sizeof(map),
+        "%s,%s,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,"
+        "leftstick:b9,rightstick:b10,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,%s",
+        guid, "xpad pad", hat ? "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8" : "dpleft:b11,dpright:b12,dpup:b13,dpdown:b14");
+    if (SDL_GameControllerAddMapping(map) >= 0) LOG_info("PAD: xpad layout for %s (%s)\n", name, guid);
+}
+
 static void ext_add(int index) {
     if (!PLAT_isExternalJoystick(index)) return;
+    ext_xpadMapping(index);
     SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(index);
     int slot = -1;
     for (int i = EXT_MAX - 1; i >= 0; i--) {

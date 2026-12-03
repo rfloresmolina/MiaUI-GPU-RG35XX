@@ -113,5 +113,56 @@ check "unplug: interface gone" 'eth0 gone' "$T/tmp/usbhostd.log"
 if grep -q '^net eth0' "$T/tmp/usbhost.state"; then echo "FAIL unplug: eth0 still in state"; fail=1; else echo "ok   unplug: eth0 gone from state"; fi
 check "state: eth1 kept" '^net eth1' "$T/tmp/usbhost.state"
 
+# 12. a WiFi dongle with no driver: its module is found by id and loaded
+#     after what it depends on, then wpa_supplicant joins wifi.conf's network
+printf 'license=GPL\0depends=fake_cfg\0alias=usb:v0BDAp8179d*dc*\0' > "$T/mods/8188eu.ko"
+printf 'license=GPL\0depends=\0' > "$T/mods/fake_cfg.ko"
+printf '#!/bin/sh\n' > "$T/bin/wpa_supplicant"; chmod +x "$T/bin/wpa_supplicant"
+printf "WIFI_SSID='Mi \"red\"'\nWIFI_PSK='clave secreta'\nWIFI_COUNTRY=CL\n" > "$T/wifi.conf"
+dev 1-5 0bda 8179 ff "802.11n NIC"
+mkdir -p "$T/sys/class/net/wlan0/wireless" "$T/sys/class/net/p2p0"
+ln -s "$T/sys/devices/xhci/usb1/1-5/1-5:1.0" "$T/sys/class/net/wlan0/device"
+ln -s "$T/sys/devices/xhci/usb1/1-5/1-5:1.0" "$T/sys/class/net/p2p0/device"
+PATH="$T/bin:$PATH" USBHOST_WIFI_CONF=$T/wifi.conf USBHOST_WPA_CONF=$T/none sh "$D" once
+check "wifi: module found by its alias" 'driver for it: .*/8188eu.ko' "$T/tmp/usbhostd.log"
+check "wifi: dependency loaded first" 'insmod .*/fake_cfg.ko' "$T/tmp/usbhostd.log"
+[ "$(grep -n 'insmod .*fake_cfg.ko' "$T/tmp/usbhostd.log" | cut -d: -f1)" -lt "$(grep -n 'insmod .*8188eu.ko' "$T/tmp/usbhostd.log" | cut -d: -f1)" ] \
+	&& echo "ok   wifi: order" || { echo "FAIL wifi: order"; fail=1; }
+check "wifi: wpa_supplicant started" 'wpa_supplicant -B -i wlan0 -c .*/wpa_supplicant.wlan0.conf -P .* -D nl80211,wext' "$T/tmp/usbhostd.log"
+check "wifi: ssid as hex (quotes and spaces)" "ssid=$(printf 'Mi "red"' | od -An -tx1 | tr -d ' \n')\$" "$T/tmp/wpa_supplicant.wlan0.conf"
+check "wifi: passphrase" '^	psk="clave secreta"$' "$T/tmp/wpa_supplicant.wlan0.conf"
+check "wifi: country" '^country=CL$' "$T/tmp/wpa_supplicant.wlan0.conf"
+check "wifi: then DHCP" 'udhcpc -i wlan0 ' "$T/tmp/usbhostd.log"
+check "state: wifi line" '^wifi wlan0 Mi "red"$' "$T/tmp/usbhost.state"
+if grep -q 'p2p0' "$T/tmp/usbhostd.log"; then echo "FAIL wifi: p2p0 touched"; fail=1; else echo "ok   wifi: p2p0 left alone"; fi
+[ "$(stat -c %a "$T/tmp/wpa_supplicant.wlan0.conf")" = 600 ] && echo "ok   wifi: conf readable by owner only" || { echo "FAIL wifi: conf mode"; fail=1; }
+
+# 13. the dongle is pulled out: wpa_supplicant stops, its conf is removed
+echo 5151 > "$T/tmp/wpa_supplicant.wlan0.pid"
+rm "$T/sys/bus/usb/devices/1-5"; rm -rf "$T/sys/class/net/wlan0" "$T/sys/class/net/p2p0"
+sh "$D" once
+check "wifi unplug: wpa_supplicant stopped" 'kill 5151' "$T/tmp/usbhostd.log"
+[ -e "$T/tmp/wpa_supplicant.wlan0.conf" ] && { echo "FAIL wifi unplug: conf left"; fail=1; } || echo "ok   wifi unplug: conf removed"
+if grep -q '^wifi wlan0' "$T/tmp/usbhost.state"; then echo "FAIL wifi unplug: state"; fail=1; else echo "ok   wifi unplug: gone from state"; fi
+
+# 14. no wifi.conf: says what to write
+printf 'license=GPL\0alias=usb:v0BDApB720d*dc*\0' > "$T/mods/8723bu.ko"
+dev 1-6 0bda b720 ff "RTL8723BU"
+mkdir -p "$T/sys/class/net/wlan1/wireless"; ln -s "$T/sys/devices/xhci/usb1/1-6/1-6:1.0" "$T/sys/class/net/wlan1/device"
+USBHOST_WIFI_CONF=$T/none USBHOST_WPA_CONF=$T/none sh "$D" once
+check "wifi: no network set, said so" 'wlan1: WiFi, but no network set' "$T/tmp/usbhostd.log"
+
+# 15. an XInput pad from a maker xpad does not list (8BitDo receiver, X mode)
+mkdir -p "$T/sys/bus/usb/drivers/xpad"
+dev 1-7 2dc8 3106 ff "8BitDo Receiver"
+d7=$T/sys/devices/xhci/usb1/1-7
+echo 5d > "$d7/1-7:1.0/bInterfaceSubClass"; echo 01 > "$d7/1-7:1.0/bInterfaceProtocol"
+mkdir -p "$d7/1-7:1.1"; echo ff > "$d7/1-7:1.1/bInterfaceClass"; echo 5d > "$d7/1-7:1.1/bInterfaceSubClass"; echo 03 > "$d7/1-7:1.1/bInterfaceProtocol"
+ln -s "$T/sys/bus/usb/drivers/xpad" "$d7/1-7:1.1/driver" # as if new_id made xpad take it too
+sh "$D" once
+check "xinput: id given to xpad" 'echo 2dc8 3106 ff > .*/drivers/xpad/new_id' "$T/tmp/usbhostd.log"
+check "xinput: non-pad interface let go" 'echo 1-7:1.1 > .*/xpad/unbind' "$T/tmp/usbhostd.log"
+if grep -q 'driver for it: .*1-7\|udhcpc -i .*1-7' "$T/tmp/usbhostd.log"; then echo "FAIL xinput: treated as network"; fail=1; else echo "ok   xinput: not treated as network"; fi
+
 [ $fail = 0 ] && echo "all passed" || { echo "--- log:"; cat "$T/tmp/usbhostd.log"; }
 exit $fail
