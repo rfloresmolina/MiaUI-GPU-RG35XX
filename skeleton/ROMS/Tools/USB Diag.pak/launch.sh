@@ -1,8 +1,7 @@
 #!/bin/sh
 # USB Diag.pak: one report on what the USB port, the kernel and the audio
 # hardware can do, to plan host mode (pads, USB sticks, MIDI, USB audio, USB
-# WiFi, USB Bluetooth).
-# WiFi). Read-only: it writes nothing under /sys and loads no module.
+# WiFi, USB Bluetooth). Read-only: it writes nothing under /sys and loads no module.
 #
 #   1. Run it with nothing plugged into the USB port (the DC port may charge).
 #   2. When the screen says so, plug the USB device in (an OTG adapter, then
