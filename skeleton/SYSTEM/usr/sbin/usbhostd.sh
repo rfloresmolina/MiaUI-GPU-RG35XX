@@ -203,7 +203,15 @@ xpad_bind() {
 	x=$SYS/bus/usb/drivers/xpad
 	[ -d "$x" ] || { log "  XInput pad, but no xpad driver in this kernel"; return 0; }
 	pads=$(xinput_ifaces "$1")
-	for i in $pads; do [ -e "$SYS/bus/usb/devices/$1/$i/driver" ] && { log "  XInput pad: xpad has it"; return 0; }; done
+	# a pad xpad knows is bound right after enumeration: wait for that before
+	# taking it for one it doesn't (new_id would then also bind its other
+	# interfaces, and every later device with that id)
+	t=0
+	while :; do
+		for i in $pads; do [ -e "$SYS/bus/usb/devices/$1/$i/driver" ] && { log "  XInput pad: xpad has it"; return 0; }; done
+		[ $t -ge 2 ] || [ "$DRY" = 1 ] && break
+		sleep 1; t=$((t + 1))
+	done
 	d=$SYS/bus/usb/devices/$1
 	log "  XInput pad unknown to xpad: adding its id"
 	if [ "$DRY" = 1 ]; then log "\$ echo $(attr "$d" idVendor) $(attr "$d" idProduct) ff > $x/new_id"
@@ -309,9 +317,14 @@ mount $part $dir $fs"
 #   ETH_DNS="1.1.1.1 8.8.8.8"   a static address instead of DHCP
 #   ETH_SERVICES=1              also start the web manager (port 80, no login)
 
+# A conf file as written on a PC: Windows line ends and Notepad's byte order
+# mark dropped (a \r would end up in the network's name or password)
+conf_text() { tr -d '\r' < "$1" 2>/dev/null | sed "1s/^$(printf '\357\273\277')//"; }
+source_conf() { [ -f "$1" ] && eval "$(conf_text "$1")"; }
+
 eth_conf() {
 	ETH_IP= ETH_MASK=255.255.255.0 ETH_GW= ETH_DNS= ETH_SERVICES=0
-	[ -f "$ETH_CONF" ] && . "$ETH_CONF"
+	source_conf "$ETH_CONF"
 }
 
 # ---- WiFi -----------------------------------------------------------------
@@ -328,7 +341,7 @@ eth_conf() {
 wifi_conf() {
 	WIFI_SSID= WIFI_PSK= WIFI_HIDDEN=0 WIFI_COUNTRY= WIFI_SERVICES=0
 	WIFI_IP= WIFI_MASK=255.255.255.0 WIFI_GW= WIFI_DNS=
-	[ -f "$WIFI_CONF" ] && . "$WIFI_CONF"
+	source_conf "$WIFI_CONF"
 }
 is_wifi() { [ -d "$SYS/class/net/$1/wireless" ] || [ -e "$SYS/class/net/$1/phy80211" ]; }
 wpa_cmd() {
@@ -492,7 +505,7 @@ wifi_set() {
 	log "wifi-set: $WIFI_NEW_SSID"
 	mkdir -p "$(dirname "$WIFI_CONF")"
 	(umask 077; {
-		grep -vE '^[[:space:]]*(WIFI_SSID|WIFI_PSK|WIFI_HIDDEN)=' "$WIFI_CONF" 2>/dev/null
+		conf_text "$WIFI_CONF" | grep -vE '^[[:space:]]*(WIFI_SSID|WIFI_PSK|WIFI_HIDDEN)='
 		echo "WIFI_SSID=$(quote "$WIFI_NEW_SSID")"
 		[ -n "$WIFI_NEW_PSK" ] && echo "WIFI_PSK=$(quote "$WIFI_NEW_PSK")"
 		if [ "$WIFI_NEW_HIDDEN" = 1 ]; then echo "WIFI_HIDDEN=1"; fi
@@ -670,7 +683,9 @@ run)
 	: > "$SEEN"; : > "$STATE.mounts"; : > "$STATE.net"
 	fw_path
 	[ "$KICK" = 1 ] && kick
-	trap 'umount_gone all; write_state; log stop; exit 0' INT TERM
+	# stopped (shutdown, S09usbhost restart): no wpa_supplicant or udhcpc left
+	# behind for the next one to start again
+	trap 'umount_gone all; net_gone all; write_state; log stop; exit 0' INT TERM
 	n=0
 	while :; do
 		pass

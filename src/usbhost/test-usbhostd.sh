@@ -198,5 +198,19 @@ check "set: generated conf has its psk" 'psk="it'"'"'s "x" \$HOME"' "$T/tmp/wpa_
 check "state: wifi line with the new ssid" '^wifi wlan1 Casa$' "$T/tmp/usbhost.state"
 [ "$(stat -c %a "$T/wifi2.conf")" = 600 ] && echo "ok   set: wifi.conf owner-only" || { echo "FAIL set: wifi.conf mode"; fail=1; }
 
+# 18. a wifi.conf written on Windows: CRLF line ends and a byte order mark
+printf '\357\273\277WIFI_SSID='"'"'Oficina'"'"'\r\nWIFI_PSK='"'"'clave1234'"'"'\r\nWIFI_COUNTRY=CL\r\n' > "$T/wifi3.conf"
+rm -f "$T/tmp/wpa_supplicant.wlan1.pid"
+PATH="$T/bin:$PATH" USBHOST_WIFI_CONF=$T/wifi3.conf USBHOST_WPA_CONF=$T/none WIFI_NEW_SSID=Otra WIFI_NEW_PSK=otraclave1 sh "$D" wifi-set
+if grep -q "$(printf '\r')" "$T/wifi3.conf"; then echo "FAIL crlf: \\r left in wifi.conf"; fail=1; else echo "ok   crlf: wifi.conf rewritten without \\r"; fi
+[ "$(grep -c '^WIFI_SSID=' "$T/wifi3.conf")" = 1 ] && [ "$(grep -c 'WIFI_SSID=' "$T/wifi3.conf")" = 1 ] && echo "ok   bom: the old SSID line went" || { echo "FAIL bom: SSID lines"; cat -A "$T/wifi3.conf"; fail=1; }
+check "crlf: country kept, clean" '^WIFI_COUNTRY=CL$' "$T/wifi3.conf"
+check "crlf: conf read clean" '^country=CL$' "$T/tmp/wpa_supplicant.wlan1.conf"
+printf '\357\273\277WIFI_SSID='"'"'Oficina'"'"'\r\nWIFI_PSK='"'"'clave1234'"'"'\r\n' > "$T/wifi4.conf"
+PATH="$T/bin:$PATH" USBHOST_WIFI_CONF=$T/wifi4.conf USBHOST_WPA_CONF=$T/none WIFI_NEW_SSID=x sh "$D" wifi-set >/dev/null 2>&1
+( USBHOST_WIFI_CONF=$T/wifi5.conf; printf '\357\273\277WIFI_SSID='"'"'Oficina'"'"'\r\nWIFI_PSK='"'"'clave1234'"'"'\r\n' > "$T/wifi5.conf"
+  eval "$(sed -n '/^conf_text()/p;/^source_conf()/p' "$D")"; source_conf "$T/wifi5.conf"
+  [ "$WIFI_SSID" = Oficina ] && [ "$WIFI_PSK" = clave1234 ] ) && echo "ok   crlf+bom: values read exactly" || { echo "FAIL crlf+bom: values"; fail=1; }
+
 [ $fail = 0 ] && echo "all passed" || { echo "--- log:"; cat "$T/tmp/usbhostd.log"; }
 exit $fail

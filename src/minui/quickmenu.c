@@ -362,6 +362,14 @@ static void qm_wifiScan(void) {
     qm.screen = SCR_WIFI_SCAN;
 }
 
+// the list's rows on screen, between the title and the hints
+static int qm_wifiRows(void) {
+    int top = SCALE1(PADDING + PILL_SIZE + 10);
+    int bottom = FIXED_HEIGHT - SCALE1(PADDING + PILL_SIZE + 4);
+    int n = (bottom - top) / SCALE1(BUTTON_SIZE);
+    return n < 1 ? 1 : n;
+}
+
 // wpa_cli writes a name's odd bytes escaped (printf_encode): \\ \" \e \n
 // \r \t \xHH; back to the bytes
 static void qm_wifiUnescape(const char* in, char* out, size_t size) {
@@ -451,6 +459,8 @@ static void qm_wifiLoad(void) {
     // the network set: where the cursor starts
     for (int i = 0; i < qm.wifi.count; i++)
         if (!strcmp(qm.wifi.nets[i].ssid, qm.wifi.conf)) qm.wifi.sel = i;
+    int rows = qm_wifiRows();
+    if (qm.wifi.sel >= rows) qm.wifi.start = qm.wifi.sel - rows + 1;
 }
 
 // usbhostd.sh wifi-set, with the network in its environment (a password on
@@ -524,14 +534,6 @@ static void qm_wifiTyped(void) {
     if (n == 0 && qm.wifi.hidden) qm_wifiSave("");
     else if ((n >= 8 && n <= 63) || hex) qm_wifiSave(text);
     else qm_dialog(SCR_MESSAGE, STR_QM_WIFI_PSK_LEN);
-}
-
-// the list's rows on screen, between the title and the hints
-static int qm_wifiRows(void) {
-    int top = SCALE1(PADDING + PILL_SIZE + 10);
-    int bottom = FIXED_HEIGHT - SCALE1(PADDING + PILL_SIZE + 4);
-    int n = (bottom - top) / SCALE1(BUTTON_SIZE);
-    return n < 1 ? 1 : n;
 }
 
 static int qm_wifiListInput(void) {

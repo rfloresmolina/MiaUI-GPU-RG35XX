@@ -2107,6 +2107,7 @@ static void Core_applyTiming(double fps, double sample_rate) {
     }
 }
 
+static unsigned core_ports = 0; // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO's; 0: the core didn't say
 static bool environment_callback(unsigned cmd, void *data) { // copied from picoarch initially
     // LOG_info("environment_callback: %i\n", cmd);
     
@@ -2259,7 +2260,15 @@ static bool environment_callback(unsigned cmd, void *data) { // copied from pico
         retro_keyboard_cb = cb->callback;
         break;
     }
-    // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO 35
+    case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: { /* 35 */
+        // one entry per port the core has, then a {NULL, 0}: only those get
+        // set_controller_port_device (a core needn't check the port number)
+        const struct retro_controller_info* info = (const struct retro_controller_info*)data;
+        core_ports = 0;
+        if (info) while (core_ports < 8 && (info[core_ports].types || info[core_ports].num_types)) core_ports++;
+        LOG_info("core ports: %u\n", core_ports);
+        break;
+    }
     case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: { /* 36 | RETRO_ENVIRONMENT_EXPERIMENTAL */
         // only consumed by the achievement runtime, which needs the core's
         // address space to resolve the addresses baked into the triggers
@@ -3191,8 +3200,11 @@ int Core_load(void) {
     // NOTE: must be called after core.load_game!
     struct retro_system_av_info av_info = {};
     core.get_system_av_info(&av_info);
-    for (unsigned port = 0; port < PAD_PORTS; port++)
-        core.set_controller_port_device(port, RETRO_DEVICE_JOYPAD); // USB pads play on 1-3
+    // USB pads play on 1-3: a joypad is every port's default device, so only
+    // the ports the core says it has are set (port 0 as before if it says none)
+    unsigned ports = core_ports ? core_ports : 1;
+    for (unsigned port = 0; port < ports && port < PAD_PORTS; port++)
+        core.set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
     
     
     core.fps = av_info.timing.fps;
