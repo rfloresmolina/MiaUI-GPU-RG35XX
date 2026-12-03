@@ -139,6 +139,12 @@ done
 echo "-- wifi .ko next to the system:"
 find "$R/" -xdev \( -name '8188eu.ko' -o -name '8723bu.ko' -o -name '8192cu.ko' -o -name 'rt2800usb.ko' -o -name 'btusb.ko' \) 2>/dev/null | head
 
+sec "4d. SDL2 (pads plugged after start: inotify, since udevd is not running)"
+for l in "$R"/usr/lib/libSDL2* "$R"/lib/libSDL2*; do
+	[ -e "$l" ] || continue
+	t=$(readlink "$l"); echo "${l##*/}${t:+ -> $t}  inotify: $(grep -c inotify_init "$l" 2>/dev/null)  udev hint: $(grep -c SDL_JOYSTICK_DISABLE_UDEV "$l" 2>/dev/null)"
+done
+
 sec "5. audio hardware"
 run aplay -l
 run arecord -l

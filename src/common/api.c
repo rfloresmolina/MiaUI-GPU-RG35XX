@@ -1711,6 +1711,10 @@ static void ext_toUI(uint32_t tick) {
 
 static void ext_init(void) {
     ext_ready = 1;
+    // hotplug without udevd: SDL watches /dev/input with inotify from 2.0.18 on
+    SDL_version v;
+    SDL_GetVersion(&v);
+    LOG_info("PAD: SDL %i.%i.%i, %i joysticks at start\n", v.major, v.minor, v.patch, SDL_NumJoysticks());
     // extra mappings: the community's gamecontrollerdb.txt, on the SD card
     const char* dbs[] = {USERDATA_PATH "/gamecontrollerdb.txt", SDCARD_PATH "/gamecontrollerdb.txt"};
     for (int i = 0; i < 2; i++) {
