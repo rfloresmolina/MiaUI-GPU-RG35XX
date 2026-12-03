@@ -28,6 +28,10 @@
 #define QM_USB_TIMEOUT 60 // s: a switch takes under 15; past this the port isn't answering
 #define QM_USB_IF "rndis0"
 #define QM_USB_LEASES "/tmp/udhcpd.leases" // usbnet.sh's DHCP server: the PC's address
+// usbhostd.sh: what it mounted from the port in host mode ("mount sda1 <dir>
+// <fs>" lines), and how to unmount it all before the stick is pulled out
+#define QM_USBHOST "/usr/sbin/usbhostd.sh"
+#define QM_USBHOST_STATE "/tmp/usbhost.state"
 #define QM_24HOUR_PATH USERDATA_PATH "/show_24hour" // shared with the Clock tool
 #define QM_DATE_PATH USERDATA_PATH "/clock_date" // "1" day and month, "2" full date; none: time only
 
@@ -53,7 +57,7 @@ enum { SCR_ROW, SCR_SETTINGS, SCR_ACHIEVEMENTS, SCR_NETWORK, SCR_CLOCK, SCR_ABOU
 // the rows of the option pages
 enum { SET_LANGUAGE, SET_AUTO_SLEEP, SET_SLEEP_OFF, SET_CLOCK_DATE, SET_KIDS, SET_RESET_NB, SET_COUNT };
 enum { RA_ENABLED, RA_SOUND, RA_NOTIFY, RA_COUNT };
-enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF, NET_COUNT };
+enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF, NET_EJECT, NET_COUNT }; // NET_EJECT: only with a stick mounted
 static const struct {
     int label;
     int desc;
@@ -64,6 +68,7 @@ static const struct {
     [NET_ADB_NET] = {STR_QM_ADB_NET,  STR_QM_DESC_ADB_NET,  USB_MODE_NET,      "adbnet"},
     [NET_ONLY]    = {STR_QM_NET_ONLY, STR_QM_DESC_NET_ONLY, USB_MODE_NET_ONLY, "net"},
     [NET_OFF]     = {STR_QM_USB_OFF,  STR_QM_DESC_USB_OFF,  USB_MODE_NONE,     "off"},
+    [NET_EJECT]   = {STR_QM_USB_EJECT, STR_QM_DESC_USB_EJECT, -1,              NULL}, // usbhostd.sh eject
 };
 
 enum { CONFIRM_KIDS, CONFIRM_NB, CONFIRM_NB2, CONFIRM_USB };
@@ -111,6 +116,8 @@ static struct {
         int stuck; // past QM_USB_TIMEOUT: said so, still reaped when it ends
         int rc; // its exit code, for the message when it fails
     } usb;
+    char drive[64]; // the USB stick's mounted partitions, "sda1, sda2"; empty: none
+    uint32_t drive_at;
     char dialog[256]; // a confirmation put together on the spot
     struct { int year, month, day, hour, minute, second, cursor; } clock; // cursor: a place in qm_clockOrder()
 } qm;
@@ -244,6 +251,47 @@ static void qm_startUSB(int row) {
     qm.screen = SCR_USB_BUSY;
 }
 
+// The partitions usbhostd.sh has mounted, from its state file; returns 1
+// if that changed
+static int qm_readDrive(void) {
+    char was[sizeof(qm.drive)];
+    snprintf(was, sizeof(was), "%s", qm.drive);
+    qm.drive[0] = '\0';
+    FILE* f = fopen(QM_USBHOST_STATE, "r");
+    if (f) {
+        char line[256], part[32];
+        while (fgets(line, sizeof(line), f)) {
+            if (sscanf(line, "mount %31s", part) != 1) continue;
+            size_t n = strlen(qm.drive);
+            snprintf(qm.drive + n, sizeof(qm.drive) - n, "%s%s", n ? ", " : "", part);
+        }
+        fclose(f);
+    }
+    return strcmp(was, qm.drive) != 0;
+}
+
+// usbhostd.sh eject: sync and unmount. A few seconds at most (the sync), so
+// waited for here; it leaves busy partitions mounted, and says so.
+static void qm_ejectUSB(void) {
+    LOG_info("Quick Menu: %s eject\n", QM_USBHOST);
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execl("/bin/sh", "sh", QM_USBHOST, "eject", (char*)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    qm_readDrive();
+    qm.back = SCR_NETWORK;
+    qm_dialog(SCR_MESSAGE, qm.drive[0] ? STR_QM_EJECT_BUSY : STR_QM_EJECT_DONE);
+}
+
 ///////////////////////////////////////
 
 static void qm_refreshItems(void) {
@@ -317,7 +365,8 @@ static int qm_rows(int screen, int* rows) {
         for (int i = 0; i < RA_COUNT; i++) rows[n++] = i;
         break;
     case SCR_NETWORK:
-        for (int i = 0; i < NET_COUNT; i++) rows[n++] = i;
+        for (int i = 0; i < NET_COUNT; i++)
+            if (i != NET_EJECT || qm.drive[0]) rows[n++] = i;
         break;
     }
     return n;
@@ -365,7 +414,7 @@ static int qm_valueCount(int screen, int row) {
         }
         return 0; // Reset NekoBit only does something
     case SCR_ACHIEVEMENTS: return row == RA_NOTIFY ? NOTIFY_COUNT : 2;
-    case SCR_NETWORK: return 3; // see qm_valueText
+    case SCR_NETWORK: return row == NET_EJECT ? 1 : 3; // see qm_valueText
     }
     return 0;
 }
@@ -388,6 +437,7 @@ static int qm_valueIndex(int screen, int row) {
         }
         return qm_min(qm_max(GetRANotify(), 0), NOTIFY_COUNT - 1);
     case SCR_NETWORK: // 0 enable, 1 active, 2 being enabled
+        if (row == NET_EJECT) return 0;
         if (qm.usb.pid) return qm.usb.row == row ? 2 : 0;
         return USB_getMode() == net_rows[row].mode ? 1 : 0;
     }
@@ -415,7 +465,7 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
         break;
     case SCR_NETWORK: {
         static const int ids[3] = {STR_QM_ENABLE, STR_QM_ACTIVE, STR_QM_ACTIVATING};
-        snprintf(out, size, "%s", T(ids[i]));
+        snprintf(out, size, "%s", row == NET_EJECT ? qm.drive : T(ids[i]));
         break;
     }
     }
@@ -490,6 +540,10 @@ static void qm_activate(int screen, int row) {
         qm_change(screen, row, 1);
         break;
     case SCR_NETWORK: {
+        if (row == NET_EJECT) {
+            if (!qm.usb.pid) qm_ejectUSB();
+            break;
+        }
         // live: from whatever it is now, once the last switch is over
         int from = USB_getMode(), to = net_rows[row].mode;
         if (qm.usb.pid || from == to) break;
@@ -680,7 +734,7 @@ int QM_input(int* action) {
         return 0;
     }
 
-    int rows[SET_COUNT];
+    int rows[(int)SET_COUNT > (int)NET_COUNT ? (int)SET_COUNT : (int)NET_COUNT];
     int count = qm_rows(qm.screen, rows);
     int* sel = &qm.sel[qm.screen];
     if (*sel >= count) *sel = count - 1;
@@ -726,6 +780,12 @@ int QM_update(void) {
         }
     }
     if (!qm.open) return dirty;
+
+    // a stick plugged in or pulled out while the menu is open
+    if (!qm.drive_at || now - qm.drive_at >= 1000) {
+        if (qm_readDrive()) dirty = 1;
+        qm.drive_at = now;
+    }
 
     if (USB_hasNetwork(USB_getMode()) && (!qm.ip_at || now - qm.ip_at >= 2000)) {
         char was[sizeof(qm.ip) + sizeof(qm.pc)];
@@ -794,9 +854,12 @@ static void qm_drawTitle(SDL_Surface* dst, int item) {
 // what USB is doing, a line of small text centred at y
 static void qm_drawUSBInfo(SDL_Surface* dst, int y) {
     int mode = USB_getMode();
-    if (mode == USB_MODE_NONE) return;
     char line[128];
-    if (mode == USB_MODE_ADB) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_ADB));
+    if (mode == USB_MODE_NONE) {
+        if (!qm.drive[0]) return;
+        snprintf(line, sizeof(line), T(STR_QM_INFO_DRIVE), qm.drive);
+    }
+    else if (mode == USB_MODE_ADB) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_ADB));
     else if (!qm.ip[0]) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_NO_IP));
     else if (qm.pc[0]) snprintf(line, sizeof(line), T(STR_QM_INFO_NET), qm.ip, qm.pc);
     else snprintf(line, sizeof(line), T(STR_QM_INFO_NET_NO_PC), qm.ip);
@@ -839,7 +902,7 @@ static void qm_drawPage(SDL_Surface* dst, int show_setting) {
     };
     qm_drawTitle(dst, page_items[qm.screen]);
 
-    int rows[SET_COUNT];
+    int rows[(int)SET_COUNT > (int)NET_COUNT ? (int)SET_COUNT : (int)NET_COUNT];
     int count = qm_rows(qm.screen, rows);
     int sel = qm_min(qm.sel[qm.screen], count - 1);
     char value[64];
