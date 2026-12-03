@@ -606,6 +606,8 @@ void QM_open(void) {
 
 static void qm_close(void) {
     qm.open = 0;
+    memset(qm.wifi.kb.text, 0, sizeof(qm.wifi.kb.text)); // a password half typed: not kept
+    if (qm.screen == SCR_WIFI_KB) qm.screen = SCR_ROW;
     if (qm.settings_dirty) SaveSettings();
     if (qm.language_dirty) I18N_save(I18N_code(I18N_index()));
     qm.settings_dirty = qm.language_dirty = 0;
