@@ -1,6 +1,7 @@
 #!/bin/sh
 # USB Diag.pak: one report on what the USB port, the kernel and the audio
 # hardware can do, to plan host mode (pads, USB sticks, MIDI, USB audio, USB
+# WiFi, USB Bluetooth).
 # WiFi). Read-only: it writes nothing under /sys and loads no module.
 #
 #   1. Run it with nothing plugged into the USB port (the DC port may charge).
@@ -119,6 +120,25 @@ for bb in busybox /usr/sbin/busybox-udhcpd; do
 done
 run ifconfig -a
 run ls -l "$R/etc/resolv.conf"
+
+sec "4c. WiFi and Bluetooth userspace, firmware, rfkill"
+for t in wpa_supplicant wpa_cli iw iwconfig iwlist hostapd bluetoothd bluetoothctl hciconfig hcitool hciattach btmgmt rfkill; do
+	echo "$t: $(command -v "$t" || echo no)"
+done
+echo "firmware_class path = $(cat "$R/sys/module/firmware_class/parameters/path" 2>/dev/null || echo '(no parameter)')"
+echo "-- firmware dirs:"
+ls -R "$R/lib/firmware" "$R/vendor/firmware" "$R/system/etc/firmware" 2>&1 | head -40
+echo "-- rfkill:"
+for k in "$R"/sys/class/rfkill/*; do
+	[ -d "$k" ] && echo "${k##*/}: name=$(cat "$k/name") type=$(cat "$k/type") state=$(cat "$k/state" 2>/dev/null)"
+done
+echo "-- bluetooth / wireless in sysfs:"
+ls "$R/sys/class/bluetooth" "$R/sys/class/ieee80211" 2>&1
+for s in btusb_probe download_patch hci_register_dev hidp_connection_add rfcomm_init rtw_drv_entry; do
+	echo "$s: $(grep -cE " ${s}([[:space:]]|$)" "$R/proc/kallsyms" 2>/dev/null)"
+done
+echo "-- wifi .ko next to the system:"
+find "$R/" -xdev \( -name '8188eu.ko' -o -name '8723bu.ko' -o -name '8192cu.ko' -o -name 'rt2800usb.ko' -o -name 'btusb.ko' \) 2>/dev/null | head
 
 sec "5. audio hardware"
 run aplay -l
