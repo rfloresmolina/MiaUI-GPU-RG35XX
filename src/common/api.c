@@ -1565,6 +1565,22 @@ static const int ext_ui_ids[16] = {
     [PAD_RETRO_L2] = BTN_ID_L2, [PAD_RETRO_R2] = BTN_ID_R2, [PAD_RETRO_L3] = BTN_ID_L3, [PAD_RETRO_R3] = BTN_ID_R3,
 };
 
+// the game controller subsystem and its mappings, only once an external pad
+// shows up: without one, SDL runs exactly as before the USB host work
+static void ext_gcInit(void) {
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    // extra mappings: the community's gamecontrollerdb.txt, on the SD card
+    const char* dbs[] = {USERDATA_PATH "/gamecontrollerdb.txt", SDCARD_PATH "/gamecontrollerdb.txt"};
+    for (int i = 0; i < 2; i++) {
+        if (access(dbs[i], R_OK)) continue;
+        int n = SDL_GameControllerAddMappingsFromFile(dbs[i]);
+        LOG_info("PAD: %i mappings from %s\n", n, dbs[i]);
+    }
+}
+
 // xpad (the kernel's Xbox 360 driver) gives every pad the same layout, but
 // SDL only knows the vid:pids in its list: a receiver xpad took by id (an
 // 8BitDo in X mode, a 360 wireless clone: usbhostd.sh) is "Generic X-Box pad".
@@ -1591,8 +1607,14 @@ static void ext_xpadMapping(int index) {
     if (SDL_GameControllerAddMapping(map) >= 0) LOG_info("PAD: xpad layout for %s (%s)\n", name, guid);
 }
 
+static int ext_owns(SDL_JoystickID id) {
+    for (int i = 0; i < EXT_MAX; i++) if (ext[i].joy && ext[i].id == id) return 1;
+    return 0;
+}
+
 static void ext_add(int index) {
     if (!PLAT_isExternalJoystick(index)) return;
+    ext_gcInit();
     ext_xpadMapping(index);
     SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(index);
     int slot = -1;
@@ -1715,13 +1737,6 @@ static void ext_init(void) {
     SDL_version v;
     SDL_GetVersion(&v);
     LOG_info("PAD: SDL %i.%i.%i, %i joysticks at start\n", v.major, v.minor, v.patch, SDL_NumJoysticks());
-    // extra mappings: the community's gamecontrollerdb.txt, on the SD card
-    const char* dbs[] = {USERDATA_PATH "/gamecontrollerdb.txt", SDCARD_PATH "/gamecontrollerdb.txt"};
-    for (int i = 0; i < 2; i++) {
-        if (access(dbs[i], R_OK)) continue;
-        int n = SDL_GameControllerAddMappingsFromFile(dbs[i]);
-        LOG_info("PAD: %i mappings from %s\n", n, dbs[i]);
-    }
     // pads already there (SDL also announces them, but a caller may have
     // drained those events)
     for (int i = 0; i < SDL_NumJoysticks(); i++) ext_add(i);
@@ -1790,9 +1805,15 @@ void PAD_poll(void) {
         if (event.type==SDL_JOYDEVICEREMOVED) { ext_remove(event.jdevice.which, tick); continue; }
         // raw joystick events are the built-in pad's: external pads are read
         // below, through their mappings
-        if ((event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) && event.jbutton.which!=PLAT_internalJoystick()) continue;
-        if (event.type==SDL_JOYHATMOTION && event.jhat.which!=PLAT_internalJoystick()) continue;
-        if (event.type==SDL_JOYAXISMOTION && event.jaxis.which!=PLAT_internalJoystick()) continue;
+        // (only an open external pad's are skipped: anything else is taken as
+        // the built-in pad's, as before the USB host work)
+        if (event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP || event.type==SDL_KEYDOWN || event.type==SDL_KEYUP)
+            PLAT_inputDiag("event %#x which %i button/key %i (built-in %i)\n", event.type,
+                (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) ? -1 : (int)event.jbutton.which,
+                (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) ? (int)event.key.keysym.scancode : (int)event.jbutton.button, PLAT_internalJoystick());
+        if ((event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) && ext_owns(event.jbutton.which)) continue;
+        if (event.type==SDL_JOYHATMOTION && ext_owns(event.jhat.which)) continue;
+        if (event.type==SDL_JOYAXISMOTION && ext_owns(event.jaxis.which)) continue;
         if (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) {
             uint8_t code = event.key.keysym.scancode;
             pressed = event.type==SDL_KEYDOWN;

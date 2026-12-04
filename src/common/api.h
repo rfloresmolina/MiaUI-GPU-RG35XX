@@ -276,6 +276,7 @@ int PAD_portButtons(int port); // the external pads' buttons on that port, PAD_R
 int PAD_portAxis(int port, int stick, int axis); // libretro analog: stick 0 left / 1 right, axis 0 x / 1 y; -32768..32767
 int PLAT_internalJoystick(void); // the built-in pad's SDL instance id, -1 if it isn't a joystick
 int PLAT_isExternalJoystick(int device_index); // USB or Bluetooth
+void PLAT_inputDiag(const char* fmt, ...); // /userdata/Profile/input-diag-<program>.txt, capped
 
 ///////////////////////////////
 
