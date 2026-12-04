@@ -12,6 +12,7 @@
 #include "utils.h"
 #include "i18n.h"
 #include "collections.h"
+#include "keyboard.h"
 
 #define CM_MAX 64 // lists shown, in name order: past that the rest don't
 #define CM_ROWS (MAIN_ROW_COUNT - 1) // the title takes the first row
@@ -60,11 +61,7 @@ static struct {
         int selected, start;
     } items;
     CM_PickList systems, games;
-    struct {
-        char text[CM_NAME_CHARS * 4 + 1];
-        int page, row, col; // row 4 is the wide keys
-        int auto_caps; // the capitals page was put up by kb_autoCaps, not chosen
-    } kb;
+    KB kb; // a new list's name
 } cm;
 
 ///////////////////////////////////////
@@ -351,141 +348,18 @@ int CM_changed(void) {
     return changed;
 }
 
-///////////////////////////////////////
-// the keyboard: the RetroAchievements tool's, three pages of 4 x 10 keys
-// and a row of four. No / \ : * ? " < > |, so a list's name can go through
-// any computer; no '.', which getDisplayName would take for an extension.
-
-#define KB_ROWS 4
-#define KB_COLS 10
-#define KB_PAGES 3
-#define KB_WIDE 4
-static const char* kb_keys[KB_PAGES][KB_ROWS] = {
-    {"1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm&_-"},
-    {"1234567890", "QWERTYUIOP", "ASDFGHJKL@", "ZXCVBNM&_-"},
-    {"1234567890", "áéíóúüñç¡¿", "!#$%&'()+,", "-;=@[]_{}~"},
-};
-static const char* kb_next[KB_PAGES] = {"ABC", "#+=", "abc"}; // the page X goes to
-enum { KB_LOWER, KB_UPPER, KB_SYMBOLS };
-
-// the key in a row: its col-th utf-8 character
-static const char* kb_key(int page, int row, int col, char* out) {
-    const char* s = kb_keys[page][row];
-    while (*s && col--) {
-        s++;
-        while ((*s & 0xC0) == 0x80) s++;
-    }
-    int n = 1;
-    while ((s[n] & 0xC0) == 0x80) n++;
-    memcpy(out, s, n);
-    out[n] = '\0';
-    return out;
-}
-
-static int kb_chars(const char* s) {
-    int n = 0;
-    for (; *s; s++) n += (*s & 0xC0) != 0x80;
-    return n;
-}
-
-static void kb_autoCaps(void);
-
-static void kb_type(const char* key) {
-    if (kb_chars(cm.kb.text) >= CM_NAME_CHARS) return;
-    if (strlen(cm.kb.text) + strlen(key) >= sizeof(cm.kb.text)) return;
-    strcat(cm.kb.text, key);
-    kb_autoCaps();
-}
-
-static void kb_backspace(void) {
-    int n = strlen(cm.kb.text);
-    if (!n) return;
-    do n--; while (n > 0 && (cm.kb.text[n] & 0xC0) == 0x80);
-    cm.kb.text[n] = '\0';
-    kb_autoCaps();
-}
-
-// Capitals by themselves at the start of each word, as a phone does: the
-// first letter and the one after a space come up on the capitals page, which
-// goes back to small letters once one is typed. Capitals chosen by hand (L1)
-// stay until changed; the symbols page is never switched away from.
-static void kb_autoCaps(void) {
-    int n = strlen(cm.kb.text);
-    int word_start = n == 0 || cm.kb.text[n - 1] == ' ';
-    if (word_start && cm.kb.page == KB_LOWER) {
-        cm.kb.page = KB_UPPER;
-        cm.kb.auto_caps = 1;
-    }
-    else if (!word_start && cm.kb.auto_caps && cm.kb.page == KB_UPPER) {
-        cm.kb.page = KB_LOWER;
-        cm.kb.auto_caps = 0;
-    }
-}
-
-// a page picked by hand: L1 between small letters and capitals, X (or the
-// first wide key) round all three
-static void kb_setPage(int page) {
-    cm.kb.page = page;
-    cm.kb.auto_caps = 0;
-}
-
 static void kb_open(void) {
-    cm.kb.text[0] = '\0';
-    cm.kb.page = KB_LOWER;
-    cm.kb.auto_caps = 0;
-    kb_autoCaps(); // the first letter: a capital
-    cm.kb.row = 1; // on the q
-    cm.kb.col = 0;
+    KB_open(&cm.kb, KB_SET_NAME, CM_NAME_CHARS, NULL);
     cm.screen = CM_KEYBOARD;
 }
 
 static int kb_input(void) {
-    int* row = &cm.kb.row;
-    int* col = &cm.kb.col;
-    if (PAD_justPressed(BTN_START)) cm_create();
-    else if (PAD_justPressed(BTN_B) && !cm.kb.text[0]) cm.screen = cm.manager ? CM_MANAGER : CM_LIST; // nothing typed: B is back
-    else if (PAD_justRepeated(BTN_B) && cm.kb.text[0]) kb_backspace();
-    else if (PAD_justPressed(BTN_X)) kb_setPage((cm.kb.page + 1) % KB_PAGES);
-    else if (PAD_justPressed(BTN_L1)) kb_setPage(cm.kb.page == KB_LOWER ? KB_UPPER : KB_LOWER);
-    else if (PAD_justRepeated(BTN_UP)) {
-        if (*row == KB_ROWS) {
-            *row = KB_ROWS - 1;
-            *col = *col * KB_COLS / KB_WIDE + 1;
-            if (*col > KB_COLS - 1) *col = KB_COLS - 1;
-        }
-        else if (*row == 0) {
-            *row = KB_ROWS;
-            *col = *col * KB_WIDE / KB_COLS;
-        }
-        else *row -= 1;
+    switch (KB_input(&cm.kb)) {
+    case KB_DONE: cm_create(); return 1;
+    case KB_CANCEL: cm.screen = cm.manager ? CM_MANAGER : CM_LIST; return 1;
+    case KB_MOVED: return 1;
     }
-    else if (PAD_justRepeated(BTN_DOWN)) {
-        if (*row == KB_ROWS - 1) {
-            *row = KB_ROWS;
-            *col = *col * KB_WIDE / KB_COLS;
-        }
-        else if (*row == KB_ROWS) {
-            *row = 0;
-            *col = *col * KB_COLS / KB_WIDE + 1;
-            if (*col > KB_COLS - 1) *col = KB_COLS - 1;
-        }
-        else *row += 1;
-    }
-    else if (PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT)) {
-        int n = *row == KB_ROWS ? KB_WIDE : KB_COLS;
-        *col = (*col + (PAD_justRepeated(BTN_LEFT) ? n - 1 : 1)) % n;
-    }
-    else if (PAD_justRepeated(BTN_A)) {
-        char key[8];
-        if (*row < KB_ROWS) kb_type(kb_key(cm.kb.page, *row, *col, key));
-        else if (!PAD_justPressed(BTN_A)) return 0; // the wide keys don't repeat
-        else if (*col == 0) kb_setPage((cm.kb.page + 1) % KB_PAGES);
-        else if (*col == 1) kb_type(" ");
-        else if (*col == 2) kb_backspace();
-        else cm_create();
-    }
-    else return 0;
-    return 1;
+    return 0;
 }
 
 ///////////////////////////////////////
@@ -712,51 +586,14 @@ static void cm_drawList(SDL_Surface* dst, int show_setting, int hardware_w) {
 }
 
 // minarch's option pills: a dark one for a key, the white one under the cursor
-#define KB_GAP 2
-#define KB_KEY_H SCALE1(BUTTON_SIZE)
-static void kb_drawKey(SDL_Surface* dst, int x, int y, int w, const char* label, int on) {
-    GFX_blitPill(on ? ASSET_BUTTON : ASSET_OPTION, dst, &(SDL_Rect){x, y, w, KB_KEY_H});
-    GFX_Text text = GFX_renderText(font.small, label, on ? COLOR_BLACK : COLOR_WHITE);
-    GFX_blitRenderedText(&text, NULL, dst, x + (w - text.w) / 2, y + (KB_KEY_H - text.h) / 2);
-}
-
 static void cm_drawKeyboard(SDL_Surface* dst, int show_setting, int hardware_w) {
     cm_drawTitle(dst, hardware_w, T(STR_CM_NEW), -1);
 
-    // the name so far, on a dark pill across the screen; a long one shows its end
-    int field_y = SCALE1(PADDING + PILL_SIZE + BUTTON_MARGIN);
-    int field_w = dst->w - SCALE1(PADDING * 2);
-    GFX_blitPill(ASSET_DARK_GRAY_PILL, dst, &(SDL_Rect){SCALE1(PADDING), field_y, field_w, SCALE1(PILL_SIZE)});
-    char shown[sizeof(cm.kb.text) + 2];
-    snprintf(shown, sizeof(shown), "%s_", cm.kb.text);
-    GFX_Text text = GFX_renderText(font.large, shown, COLOR_WHITE);
-    int room = field_w - SCALE1(BUTTON_PADDING * 2);
-    SDL_Rect clip = {text.w > room ? text.w - room : 0, 0, text.w > room ? room : text.w, text.h};
-    GFX_blitRenderedText(&text, &clip, dst, SCALE1(PADDING + BUTTON_PADDING), field_y + SCALE1(4));
-
-    // the keys, between the field and the hints
-    int grid_w = dst->w - SCALE1(PADDING * 2);
-    int key_w = (grid_w - SCALE1(KB_GAP) * (KB_COLS - 1)) / KB_COLS;
-    grid_w = key_w * KB_COLS + SCALE1(KB_GAP) * (KB_COLS - 1);
-    int x0 = (dst->w - grid_w) / 2;
-    int pitch = KB_KEY_H + SCALE1(KB_GAP);
-    int hints_y = dst->h - SCALE1(PADDING + PILL_SIZE);
-    int top = field_y + SCALE1(PILL_SIZE);
-    int y0 = top + (hints_y - top - (pitch * (KB_ROWS + 1) - SCALE1(KB_GAP))) / 2;
-    char key[8];
-    for (int r = 0; r < KB_ROWS; r++)
-        for (int c = 0; c < KB_COLS; c++)
-            kb_drawKey(dst, x0 + c * (key_w + SCALE1(KB_GAP)), y0 + r * pitch, key_w,
-                       kb_key(cm.kb.page, r, c, key), cm.kb.row == r && cm.kb.col == c);
-    const char* wide[KB_WIDE] = {kb_next[cm.kb.page], T(STR_KB_SPACE), T(STR_KB_DEL), T(STR_KB_OK)};
-    int wide_w = (grid_w - SCALE1(KB_GAP) * (KB_WIDE - 1)) / KB_WIDE;
-    for (int c = 0; c < KB_WIDE; c++)
-        kb_drawKey(dst, x0 + c * (wide_w + SCALE1(KB_GAP)), y0 + KB_ROWS * pitch, wide_w, wide[c],
-                   cm.kb.row == KB_ROWS && cm.kb.col == c);
+    KB_draw(&cm.kb, dst, SCALE1(PADDING + PILL_SIZE + BUTTON_MARGIN));
 
     cm_hints(dst, show_setting,
-             (char*[]){"L1", (char*)(cm.kb.page == KB_UPPER ? "abc" : "ABC"), "START", (char*)T(STR_KB_DONE), NULL}, // X, all the pages: on its key
-             (char*[]){"B", (char*)(cm.kb.text[0] ? T(STR_DELETE) : T(STR_BACK)), NULL, NULL});
+             (char*[]){"L1", (char*)KB_caseLabel(&cm.kb), "START", (char*)T(STR_KB_DONE), NULL}, // X, all the pages: on its key
+             (char*[]){"B", (char*)(KB_empty(&cm.kb) ? T(STR_BACK) : T(STR_DELETE)), NULL, NULL});
 }
 
 // a row as the main menu draws it: the white pill under the selected one

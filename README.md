@@ -17,6 +17,7 @@ This is a heavily optimized, highly opinionated OS designed to maximize performa
 - [⌨️ Universal Keyboard Mapping & UI](#️-universal-keyboard-mapping--ui)
 - [🎨 UI, UX & Navigation Features](#-ui-ux--navigation-features)
 - [🌐 USB Networking & WEB Manager](#-usb-networking--web-manager)
+- [🔌 USB Host: Pads, Sticks, MIDI, Ethernet & WiFi](#-usb-host-pads-sticks-midi-ethernet--wifi)
 - [🧠 Smart Memory Management (On-Demand SWAP)](#-smart-memory-management-on-demand-swap)
 - [🧰 Built-in Helper Apps](#-built-in-helper-apps)
 - [🤝 Contributing & Feedback](#contributing--feedback)
@@ -114,6 +115,36 @@ Because every great OS needs one. TOP FEATURE!
 - **Overhauled USB Script:** Switch live between ADB, ADB+Network, Network Only, or Charge Only without restarting.
 - **Built-in DHCP:** Your PC gets an address automatically (192.168.137.x).
 - **Built-in WEB Manager:** Manage your console from any web browser! Easily navigate `/userdata`, queue bulk game uploads, fix permissions, and use the BIOS tab to validate and rename your system files.
+
+
+## 🔌 USB Host: Pads, Sticks, MIDI, Ethernet & WiFi
+
+With the USB port in **Charge Only** mode, it is a USB host. Plug devices in with an OTG adapter, or with a **powered** hub for several at once. The RG35XX has a single USB-C port, so it can't charge while it is a host. `usbhostd` handles each device as it is plugged in:
+
+- **Pads:** USB pads play as players 2-4 (or from player 1, under *USB Pads* in the in-game menu) and drive the menus too.
+  - Their guide button opens the menu.
+  - 2.4 GHz receivers work like USB pads (8BitDo, Xbox 360 wireless and its clones), including XInput pads the kernel doesn't list.
+  - Bluetooth is not supported.
+  - Extra mappings: a `gamecontrollerdb.txt` in `/userdata` or at the root of the SD card.
+- **USB sticks:** mounted at `/tmp/usb/sdXN` (FAT, exFAT if the kernel has it, NTFS read-only). *Quick Menu → Network → Eject USB drive* unmounts them safely.
+- **MIDI / USB audio:** `snd-usb-audio` is loaded, if its modules are on the console.
+- **USB Ethernet:** DHCP by default. A static address goes in `/userdata/Profile/ethernet.conf`:
+  ```sh
+  ETH_IP=192.168.1.50
+  ETH_GW=192.168.1.1
+  ETH_DNS="1.1.1.1"
+  ```
+- **USB WiFi:**
+  - Supported dongles: RTL8188EUS (`8188eu.ko`) and RTL8723BU (`8723bu.ko`). Any other driver built for this kernel works if you copy its `.ko` to `/userdata/Profile/modules`; it is loaded by the device's ID.
+  - Pick the network in *Quick Menu → Network → WiFi network* and type its password on the on-screen keyboard. Or write `/userdata/Profile/wifi.conf`:
+    ```sh
+    WIFI_SSID='My network'
+    WIFI_PSK='my password'
+    ```
+  - Optional settings in `wifi.conf`: `WIFI_HIDDEN=1`, `WIFI_COUNTRY=..`, `WIFI_IP`/`WIFI_GW`/`WIFI_DNS`. A whole `wpa_supplicant.conf` next to it is used when `wifi.conf` sets no network.
+  - Supports WPA/WPA2-PSK and open networks.
+- **Firmware** that a driver asks for is looked for in `/userdata/Profile/firmware`.
+- **Troubleshooting:** *Tools → USB Diag* writes everything (kernel support, devices, `usbhostd`'s log, WiFi state) to `/userdata/usb-diag.txt`.
 
 
 ## 🧠 Smart Memory Management (On-Demand SWAP)
