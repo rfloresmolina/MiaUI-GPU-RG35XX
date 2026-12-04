@@ -22,3 +22,5 @@ tools
 src/minui/tests/
 *.patch
 *busybox-*
+release/out/
+src/minarch/rcheevos/
