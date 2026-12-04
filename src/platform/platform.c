@@ -697,9 +697,14 @@ void PLAT_uiFill(SDL_Surface* dst, const SDL_Rect* rect, SDL_Color color, int op
 
 SDL_Surface* PLAT_initVideo(void) {
 	printf("PLAT_initVideo start\n");
-	// udevd doesn't run here: SDL watches /dev/input itself (inotify), so
-	// USB pads plugged in later are seen
-	setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
+	// Only without udevd: then SDL watches /dev/input itself (inotify), so
+	// USB pads plugged in later are seen. With udevd running (MiaUI 2.1.0
+	// starts it, S10udev) SDL must keep using it: the built-in pad
+	// (gpio-keys-polled) is a joystick only through udev's
+	// 99-gpio-keys-polled.rules (ID_INPUT_JOYSTICK); SDL's own guess doesn't
+	// take it for one, and every built-in button stops working.
+	if (access("/run/udev/control", F_OK) != 0)
+		setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
 	SDL_Init(SDL_INIT_VIDEO|SDL_INIT_JOYSTICK|SDL_INIT_GAMECONTROLLER);
 	SDL_ShowCursor(0);
 

@@ -9,7 +9,7 @@ DEV=${DEV:?rootfs of the 2.1.0 image}
 H=${H:?headers}
 OUT=${OUT:-$REPO/release/out}; mkdir -p $OUT
 CC=arm-linux-gnueabihf-gcc
-ARCH="-marm -mcpu=cortex-a9 -mfpu=neon-fp16 -mfloat-abi=hard"
+ARCH="-U_TIME_BITS -marm -mcpu=cortex-a9 -mfpu=neon-fp16 -mfloat-abi=hard"
 INC="-I$REPO/src/common -I$REPO/src/platform -I$REPO/src/libmsettings -I$H/SDL2 -I$H -DEGL_NO_X11 -DMESA_EGL_NO_X11_HEADERS"
 LIB="-L$DEV/usr/lib -L$DEV/lib -Wl,-rpath-link,$DEV/usr/lib -Wl,-rpath-link,$DEV/lib -Wl,--allow-shlib-undefined -Wl,--no-as-needed -no-pie -fno-pie -fno-stack-protector -U_FORTIFY_SOURCE -s"
 LIBS="-lmsettings -lSDL2 -lSDL2_image -lSDL2_ttf -lEGL -lGLESv2 -lGLESv1_CM -lGLES_CM -lPVROGL_MESA -lpthread $DEV/lib/libm.so.6 -lm -lz"
