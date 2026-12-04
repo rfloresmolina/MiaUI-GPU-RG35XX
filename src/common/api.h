@@ -235,6 +235,7 @@ int SND_isVideoClocked(void); // 1 when vsync paces the emulator and audio is re
 void SND_setFrameRate(double frame_rate); // update the pacing rate in place, no audio restart
 void SND_setVideoSync(int enabled); // 0 = always pace by audio (exact core speed)
 void SND_quit(void);
+void SND_checkDevice(void); // once a frame: reopens the device when hdmid moves the audio (HDMI/codec)
 // Mixes a short two-note chime into the output. Non-blocking and callable from
 // any thread; synthesised in the audio callback, so it never adds work to the
 // emulation loop and never ducks the game audio.
