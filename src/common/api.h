@@ -235,6 +235,7 @@ int SND_isVideoClocked(void); // 1 when vsync paces the emulator and audio is re
 void SND_setFrameRate(double frame_rate); // update the pacing rate in place, no audio restart
 void SND_setVideoSync(int enabled); // 0 = always pace by audio (exact core speed)
 void SND_quit(void);
+void SND_checkDevice(void); // once a frame: reopens the device when hdmid moves the audio (HDMI/codec)
 // Mixes a short two-note chime into the output. Non-blocking and callable from
 // any thread; synthesised in the audio callback, so it never adds work to the
 // emulation loop and never ducks the game audio.
@@ -276,6 +277,7 @@ int PAD_portButtons(int port); // the external pads' buttons on that port, PAD_R
 int PAD_portAxis(int port, int stick, int axis); // libretro analog: stick 0 left / 1 right, axis 0 x / 1 y; -32768..32767
 int PLAT_internalJoystick(void); // the built-in pad's SDL instance id, -1 if it isn't a joystick
 int PLAT_isExternalJoystick(int device_index); // USB or Bluetooth
+void PLAT_inputDiag(const char* fmt, ...); // /userdata/Profile/input-diag-<program>.txt, capped
 
 ///////////////////////////////
 
