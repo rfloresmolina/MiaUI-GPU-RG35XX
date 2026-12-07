@@ -20,13 +20,13 @@ Todo lo de esta guía está en la rama `claude/optimistic-keller-gccpvo` (PR #1)
 **PC**
 - Tu entorno de compilación de siempre (el contenedor del toolchain RG35XX).
 - `adb`.
-- Un lector de tarjetas SD, recomendado.
+- La partición `/userdata` (Tools, Profile, informes) es **ext4**: Windows no la lee con un lector de tarjetas. Todo se copia y se saca por `adb push` / `adb pull`.
 
 **Algo clave antes de empezar:** el puerto USB-C es uno solo.
 - En modo **ADB** (o Red) la consola es *dispositivo*: así copias archivos desde el PC.
-- En **"Solo carga" (off)** es *host*: ahí se conectan los mandos, pendrives, etc.
+- En **"Sólo carga" (off)** es *host*: ahí se conectan los mandos, pendrives, etc.
 
-Por eso el ciclo es: copiar por ADB → pasar a "Solo carga" → conectar el OTG y probar.
+Por eso el ciclo es: copiar por ADB → pasar a "Sólo carga" → conectar el OTG y probar.
 
 ---
 
@@ -74,7 +74,7 @@ cd src/minarch && make PLATFORM=rg35xx
 
 ## 3. Instalar en la consola (por ADB)
 
-1. En la consola: **Quick Menu → Red → ADB**. Conecta el cable al PC.
+1. En la consola: **Quick Menu → Red → ADB por USB**. Conecta el cable al PC.
 2. Desde la raíz del repo:
 
 ```bash
@@ -109,14 +109,29 @@ adb shell sync
 adb shell mount -o remount,ro /
 ```
 
-3. Copia la carpeta `skeleton/ROMS/Tools/USB Diag.pak` a la carpeta **Tools** de la SD, por ADB o con el lector de tarjetas.
-4. **Reinicia la consola**, para que `S09usbhost` arranque `usbhostd` al inicio.
+3. Copia `USB Diag.pak` a `/userdata/Tools/` (junto a `Updater.pak`):
 
-Comprueba que el daemon está corriendo (todavía en ADB):
+```bash
+adb push "skeleton/ROMS/Tools/USB Diag.pak" /userdata/Tools/
+```
+
+```bash
+adb shell chmod +x "/userdata/Tools/USB Diag.pak/launch.sh"
+```
+
+4. Arranca el daemon ahora, sin reiniciar (al reiniciar lo arranca `S09usbhost` solo):
+
+```bash
+adb shell /etc/init.d/S09usbhost start
+```
+
+Comprueba que corre. Con el puerto en ADB debe estar quieto, sin tocar nada:
 
 ```bash
 adb shell "ps | grep usbhostd; cat /tmp/usbhostd.log"
 ```
+
+> Ojo: al reiniciar, el puerto arranca en **Sólo carga** (host), sin ADB. Para volver a usar ADB, actívalo de nuevo en el Quick Menu.
 
 > Alternativa sin ADB: un `update_<crc32>.tar.gz` con esos archivos (rutas desde `/`) dentro de `Tools/Updater.pak`. El nombre debe llevar el CRC32 del archivo en hexadecimal.
 
@@ -130,14 +145,13 @@ Es lo que más información me da, y responde las dudas de hardware:
 - si la imagen trae exFAT, `udhcpc`, `8188eu.ko` / `8723bu.ko`;
 - la versión de SDL2.
 
-1. **Quick Menu → Red → Solo carga** (el puerto pasa a host).
+1. **Quick Menu → Red → Sólo carga** (el puerto pasa a host).
 2. Desconecta todo del puerto USB.
 3. Abre **Tools → USB Diag**.
 4. Cuando la pantalla lo pida, conecta **el OTG con un dispositivo simple** (primero un pendrive). Tienes 40 s.
 5. Espera a que diga "Informe guardado".
 6. Repite USB Diag con cada tipo de dispositivo que tengas: mando, receptor 2.4 GHz, dongle WiFi, Ethernet. Cada vez se sobrescribe `/userdata/usb-diag.txt`, así que **cópialo o renómbralo entre pruebas**:
-   - con el lector de tarjetas;
-   - o pasando a ADB y luego `adb pull /userdata/usb-diag.txt usb-diag-pendrive.txt`.
+   - en la consola, antes de la siguiente prueba: no hay forma sin ADB, así que lo más simple es pasar a ADB al final de cada prueba y hacer `adb pull /userdata/usb-diag.txt usb-diag-pendrive.txt`.
 
 **Si nada aparece al conectar** ("devs:" vacío en la sección 7 del informe):
 - prueba con el hub con fuente propia (puede que el puerto no entregue 5 V);
@@ -149,17 +163,17 @@ El informe lo dirá. **Ese informe es lo primero que necesito.**
 
 ## 5. Probar cada función
 
-Para todo lo que sigue, el puerto va en **Solo carga** y el log se ve en `/tmp/usbhostd.log`. Ese log está también en la sección 11 de USB Diag.
+Para todo lo que sigue, el puerto va en **Sólo carga** y el log se ve en `/tmp/usbhostd.log`. Ese log está también en la sección 11 de USB Diag.
 
 ### 5.1 Pendrive
 1. Conecta un pendrive FAT32.
-2. Quick Menu → Red: abajo debe decir **"Pendrive: sda1 · /tmp/usb"**, y aparece la fila **Expulsar pendrive**.
-3. Usa **Expulsar pendrive** → "Pendrive expulsado".
+2. Quick Menu → Red: abajo debe decir **"Pendrive: sda1 · /tmp/usb"**, y aparece la fila **Expulsar USB**.
+3. Usa **Expulsar USB** → "Pendrive expulsado".
 4. exFAT/NTFS: NTFS se monta solo lectura. exFAT solo funciona si el kernel lo trae (USB Diag, sección 4, `/proc/filesystems`).
 
 ### 5.2 Mando USB con cable
 1. Entra a un juego con el mando ya conectado. El mando debe ser el **jugador 2** y la consola el jugador 1.
-2. En el menú del juego: **Opciones → USB Pads → Player 1**, para usar el mando como jugador 1 (para la TV).
+2. En el menú del juego: **Opciones → Generales → Mandos USB → Jugador 1**, para usar el mando como jugador 1 (para la TV).
 3. El botón **Guide/Home** del mando abre el menú de minarch. Los botones del mando también manejan los menús.
 4. **Conexión en caliente:** desconecta y reconecta el mando *con el juego abierto*.
    - Si no vuelve a funcionar, el SDL2 de la imagen es anterior a 2.0.18 (no detecta mandos sin udev).
@@ -211,7 +225,7 @@ WIFI_SSID='Mi red'
 WIFI_PSK='mi clave'
 ```
 
-   Desde Windows también funciona; ya no importan los fines de línea.
+   Escríbelo en el PC y súbelo con `adb push wifi.conf /userdata/Profile/wifi.conf`; los fines de línea de Windows ya no importan.
 5. **Si no conecta**, pasa a ADB y saca el estado:
 
 ```bash
