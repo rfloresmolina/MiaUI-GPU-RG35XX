@@ -32,8 +32,9 @@ static int thumbnail_radius = 8;
 // A worker thread decodes the PNGs into RGBA surfaces; the main thread turns
 // them into textures (GL is main thread only) and keeps the most recent ones
 // in art_cache, so going back to something already seen doesn't decode it
-// again. When art is asked for is unchanged: only after the selection has
-// rested for 1.5s (200ms at the root), so scrolling stays plain text.
+// again. Art is asked for only after the selection has
+// rested for 600ms (200ms at the root) and no scroll button is held, so
+// scrolling stays plain text.
 
 static pthread_t thumb_thread;
 static pthread_mutex_t thumb_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -740,6 +741,7 @@ static Array *getRecents(void);
 static Array *getCollection(char *path);
 static Array *getDiscs(char *path);
 static Array *getEntries(char *path);
+static int hasPak(const char *path);
 
 static Directory *Directory_new(char *path, int selected)
 {
@@ -1241,13 +1243,20 @@ static Array *getRoot(void)
     }
     Array_free(entries); // root now owns entries' entries
 
-    char *tools_path = SDCARD_PATH "/Tools";
-    if (exists(tools_path) && !simple_mode) // Kids Mode
-        Array_push(root, Entry_new(tools_path, ENTRY_DIR));
-
+    // Tools isn't here: the Quick Menu opens it (and hides it in Kids Mode)
     char *ports_path = SDCARD_PATH "/Ports";
-    if (exists(ports_path)) // kids can play them: only Tools hides
+    if (exists(ports_path)) // kids can play them
         Array_push(root, Entry_new(ports_path, ENTRY_DIR));
+
+    // Media: the content apps (books, music, videos), kids included. The row
+    // opens Media/Apps, so the content folders beside it (Books...) stay out
+    if (hasPak(MEDIA_APPS_PATH))
+    {
+        Entry *media = Entry_new(MEDIA_APPS_PATH, ENTRY_DIR);
+        free(media->name);
+        media->name = strdup("Media");
+        Array_push(root, media);
+    }
 
     return root;
 }
@@ -1370,6 +1379,24 @@ static int getFirstDisc(char *m3u_path, char *disc_path)
         }
         fclose(file);
     }
+    return found;
+}
+
+/**
+ * @brief Whether a folder holds at least one pak (a folder named *.pak).
+ * @param path Absolute path of the folder.
+ * @return 1 if it does, 0 if not (or it doesn't exist).
+ */
+static int hasPak(const char *path)
+{
+    DIR *dh = opendir(path);
+    if (!dh)
+        return 0;
+    int found = 0;
+    struct dirent *dp;
+    while (!found && (dp = readdir(dh)) != NULL)
+        found = dp->d_type == DT_DIR && !hide(dp->d_name) && suffixMatch(".pak", dp->d_name);
+    closedir(dh);
     return found;
 }
 
@@ -1821,20 +1848,38 @@ static void openDirectory(char *path, int auto_launch)
     }
 
     top = Directory_new(path, selected);
+    // the folder may have changed since it was closed: a restore that no
+    // longer fits starts at the top instead
+    if (selected >= top->entries->count || end > top->entries->count || start > selected)
+    {
+        top->selected = selected = start = end = 0;
+    }
     top->start = start;
     top->end = end ? end : ((top->entries->count < MAIN_ROW_COUNT) ? top->entries->count : MAIN_ROW_COUNT);
 
     Array_push(stack, top);
 }
+/**
+ * @brief Closes the top folder and remembers where it was, for openDirectory().
+ *
+ * The position is restored only when the folder is opened again from the same
+ * entry of its parent. A folder that isn't its parent's selected entry (Tools,
+ * opened from the Quick Menu over whatever the main list had selected) leaves
+ * nothing to restore, so its row can never land in another folder.
+ */
 static void closeDirectory(void)
 {
     restore_selected = top->selected;
     restore_start = top->start;
     restore_end = top->end;
+    char closed[MAX_PATH];
+    snprintf(closed, sizeof(closed), "%s", top->path);
     DirectoryArray_pop(stack);
-    restore_depth = stack->count;
     top = stack->items[stack->count - 1];
     restore_relative = top->selected;
+    int child = top->selected < top->entries->count &&
+                exactMatch(((Entry *)top->entries->items[top->selected])->path, closed);
+    restore_depth = child ? stack->count : -1;
 }
 
 static void Entry_open(Entry *self)
@@ -1890,6 +1935,9 @@ static void loadLast(void)
     getFile(LAST_PATH, last_path, 256);
     if (!prefixMatch(SDCARD_PATH "/", last_path))
         return; // not ours (a test build's, a stale one): the walk below would never reach SDCARD_PATH
+    // Tools isn't in the main list: open it as the Quick Menu does (never in Kids Mode)
+    if (prefixMatch(TOOLS_PATH "/", last_path) && !simple_mode && exists(TOOLS_PATH))
+        openDirectory(TOOLS_PATH, 0);
 
     char full_path[256];
     strcpy(full_path, last_path);
@@ -2014,9 +2062,21 @@ static void Directory_scrollTo(Directory *self, int i)
     }
 }
 
+/**
+ * @brief Opens Tools for the Quick Menu: from the main list, so B goes back there.
+ */
+static void openTools(void)
+{
+    while (stack->count > 1)
+        closeDirectory();
+    restore_depth = -1; // a fresh folder, not the one closed last
+    openDirectory(TOOLS_PATH, 0);
+}
+
 // Opens the system folder the way the player would from the root (a folder
 // collated with its "Name (" siblings counts as the same system) and selects
-// the mission's game in it.
+// the mission's game in it. An app mission opens Ports or Media and selects
+// the app's pak.
 static void NekoBit_navigate(NB_Target *target)
 {
     while (stack->count > 1)
@@ -2026,8 +2086,14 @@ static void NekoBit_navigate(NB_Target *target)
     for (int i = 0; i < top->entries->count && found < 0; i++)
     {
         Entry *entry = top->entries->items[i];
-        if (entry->type != ENTRY_DIR || !prefixMatch(ROMS_PATH "/", entry->path))
+        if (entry->type != ENTRY_DIR)
             continue;
+        if (!prefixMatch(ROMS_PATH "/", entry->path)) // an app mission: its root folder (Ports, Media)
+        {
+            if (target->system[0] && exactMatch(entry->path, target->system))
+                found = i;
+            continue;
+        }
         if (target->system[0])
         {
             char collated[256];
@@ -2397,6 +2463,14 @@ int main(int argc, char *argv[])
                     CM_openManager();
                     cm_from_qm = 1;
                 }
+                else if (action == QM_TOOLS && exists(TOOLS_PATH))
+                {
+                    openTools();
+                    total = top->entries->count;
+                    update_timer = now;
+                    if (total > 0)
+                        readyResume(top->entries->items[top->selected]);
+                }
             }
         }
         else
@@ -2578,20 +2652,32 @@ int main(int argc, char *argv[])
             }
             else if (PAD_justPressed(BTN_B) && stack->count > 1)
             {
+                // Tools came from the Quick Menu (or minui came back into it
+                // from a tool): B goes back to the Quick Menu, on its icon
+                int from_tools = stack->count == 2 && exactMatch(top->path, TOOLS_PATH);
                 update_timer = now;
                 closeDirectory();
                 total = top->entries->count;
                 dirty = 1;
+                if (from_tools)
+                {
+                    QM_openTools();
+                    if (!HAS_POWER_BUTTON && !simple_mode)
+                        PWR_enableSleep();
+                }
                 // can_resume = 0;
                 if (total > 0)
                     readyResume(top->entries->items[top->selected]);
             }
         }
 
-        // Ask for the selected entry's art once the selection has rested:
-        // what is cached shows straight away, the rest goes to the loader
-        int wait = stack->count == 1 ? 200 : 1500;
-        if (now - update_timer >= wait)
+        // Ask for the selected entry's art once the selection has rested
+        // (never while a scroll button is held): what is cached shows
+        // straight away, the rest goes to the loader
+        int wait = stack->count == 1 ? 200 : 600;
+        int scrolling = PAD_isPressed(BTN_UP) || PAD_isPressed(BTN_DOWN) || PAD_isPressed(BTN_LEFT) ||
+                        PAD_isPressed(BTN_RIGHT) || PAD_isPressed(BTN_L1) || PAD_isPressed(BTN_R1);
+        if (!scrolling && now - update_timer >= wait)
         {
             update_timer = now;
             char load_bg[MAX_PATH] = {0};
@@ -2859,7 +2945,7 @@ int main(int argc, char *argv[])
                 else
                     lw = GFX_blitButtonGroup((char *[]){
                                             BTN_SLEEP == BTN_POWER ? "POWER" : "MENU",
-                                            (char *)(BTN_SLEEP == BTN_POWER || simple_mode ? T(STR_SLEEP) : T(STR_INFO)),
+                                            (char *)(BTN_SLEEP == BTN_POWER ? T(STR_OFF) : simple_mode ? T(STR_SLEEP) : T(STR_INFO)),
                                             NULL},
                                         0, screen, 0);
 

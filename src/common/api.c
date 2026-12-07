@@ -111,6 +111,7 @@ static SDL_Rect asset_rects[] = {
     [ASSET_STAR]             = (SDL_Rect){SCALE4(69,64,10,10)},
     [ASSET_CHECKED]          = (SDL_Rect){SCALE4(82,64,10,10)},
     [ASSET_UNCHECKED]        = (SDL_Rect){SCALE4(95,64,10,10)},
+    [ASSET_WRENCH]           = (SDL_Rect){SCALE4(108,64,10,10)},
 };
 // the flat colour of each asset that is stretched with a fill
 static const SDL_Color asset_colors[ASSET_COLORS] = {

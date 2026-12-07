@@ -5747,7 +5747,6 @@ int main(int argc , char* argv[]) {
     }
     
     Menu_quit();
-    QuitSettings();
     
 finish:
 
@@ -5765,6 +5764,12 @@ finish:
     VIB_quit();
     SND_quit();
     GFX_quit();
+    // Last: the settings stay mapped until nothing can read them. A core can
+    // still poll input while it unloads (parallel_n64 runs one more emulation
+    // step in retro_unload_game), and input_poll_callback -> PWR_update reads
+    // the settings; unmapped, that crashed minarch before the SRAM drain
+    // (IO_quit) and the fade out (GFX_quit).
+    QuitSettings();
     
     return EXIT_SUCCESS;
 }

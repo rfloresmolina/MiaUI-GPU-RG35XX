@@ -24,6 +24,7 @@
 #include "profile.h"
 #include "api.h"
 #include "utils.h"
+#include "fbdepth.h"
 
 // -------------------------------------------------------------------------
 // Global Contexts & Structs
@@ -695,8 +696,31 @@ void PLAT_uiFill(SDL_Surface* dst, const SDL_Rect* rect, SDL_Color color, int op
 // Video Initialization & Cleanup
 // -------------------------------------------------------------------------
 
+/**
+ * @brief The display depth this app wants, set on fb0 before the GL window exists (fbdepth.h). 32 bpp for apps
+ *        whose picture is 8-bit per channel (the launcher and its tools ask for an 888 window; minarch's --32bits and
+ *        --gl), 16 bpp (RGB565) for minarch's default 16-bit path and --gl565: the display then scans exactly the
+ *        pixels the core made, with half the memory traffic. MIAUI_FB_DEPTH=16|32 overrides it, =keep leaves fb0
+ *        alone. A switch only happens when it is safe (patched GPU module, no other GL client); otherwise fb0 keeps
+ *        its depth and the window is asked for in that depth.
+ * @return The depth fb0 has afterwards (16 or 32), 0 if fb0 can't be read.
+ */
+static int PLAT_setDisplayDepth(void) {
+	int want = ((video_flags & PLAT_VIDEO_RGB888) ||
+	            ((video_flags & PLAT_VIDEO_32BIT) && !(video_flags & PLAT_VIDEO_GL565))) ? 32 : 16;
+	const char* env = getenv("MIAUI_FB_DEPTH");
+	if (env && !strcmp(env, "keep")) return fbdepth_get();
+	if (env && (!strcmp(env, "16") || !strcmp(env, "32"))) want = atoi(env);
+	const char* why = NULL;
+	int depth = fbdepth_set(want, &why);
+	printf("display depth: %d bpp (wanted %d%s%s)\n", depth, want, why ? ": " : "", why ? why : "");
+	fflush(stdout); // once: a log file is block-buffered and these lines matter if the window fails
+	return depth;
+}
+
 SDL_Surface* PLAT_initVideo(void) {
 	printf("PLAT_initVideo start\n");
+	const int fb_depth = PLAT_setDisplayDepth(); // before SDL: its video backend reads fb0 at init
 	// udevd doesn't run here: SDL watches /dev/input itself (inotify), so
 	// USB pads plugged in later are seen
 	setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
@@ -716,12 +740,13 @@ SDL_Surface* PLAT_initVideo(void) {
 	// tools, where the ui is the whole picture, ask for 888 colour so the
 	// RGBA8 ui isn't cut down to 565 on the way out, but still no depth or
 	// stencil.
+	// At 16 bpp only 565 window configs exist: always ask for 565 then.
 	int full = video_flags & PLAT_VIDEO_32BIT;
-	int rgb888 = full || (video_flags & PLAT_VIDEO_RGB888);
+	int rgb888 = fb_depth != 16 && (full || (video_flags & PLAT_VIDEO_RGB888));
 	SDL_GL_SetAttribute(SDL_GL_RED_SIZE,     rgb888 ? 8 : 5);
 	SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,   rgb888 ? 8 : 6);
 	SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,    rgb888 ? 8 : 5);
-	SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,   full ? 8 : 0);
+	SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,   rgb888 && full ? 8 : 0);
 	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,   full ? 24 : 0);
 	SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, full ? 8 : 0);
 
@@ -741,6 +766,7 @@ SDL_Surface* PLAT_initVideo(void) {
 	SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &stencil);
 	printf("GPU Backbuffer format: %d%d%d/%d Depth: %dbits Stencil: %dbits (video flags %d)\n",
 	       r, g, b, a, depth, stencil, video_flags);
+	fflush(stdout);
 	printGLString("Version", GL_VERSION);
 	printGLString("Vendor", GL_VENDOR);
 	printGLString("Renderer", GL_RENDERER);

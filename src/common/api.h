@@ -68,6 +68,7 @@ enum {
 	ASSET_STAR, // Collections, in the Quick Menu
 	ASSET_CHECKED, // the Collections screen: the game is in this list
 	ASSET_UNCHECKED,
+	ASSET_WRENCH, // the Quick Menu's Tools
 };
 
 typedef struct GFX_Fonts {

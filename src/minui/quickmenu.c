@@ -42,7 +42,10 @@
 #define QM_ICON_SCALE 2 // the atlas' 10px icons, doubled in the round buttons
 #define QM_ICON_GAP 10
 
-enum { ITEM_SETTINGS, ITEM_ACHIEVEMENTS, ITEM_NETWORK, ITEM_CLOCK, ITEM_COLLECTIONS, ITEM_ABOUT, ITEM_COUNT };
+// the icon row, left to right; after it, pages opened from elsewhere (only
+// their title's icon and name are here): the Clock is a Settings row
+enum { ITEM_SETTINGS, ITEM_ACHIEVEMENTS, ITEM_NETWORK, ITEM_TOOLS, ITEM_COLLECTIONS, ITEM_ABOUT, ITEM_ROW_COUNT,
+       ITEM_CLOCK = ITEM_ROW_COUNT, ITEM_COUNT };
 static const struct {
     int icon;
     int label;
@@ -51,16 +54,17 @@ static const struct {
     [ITEM_SETTINGS]     = {ASSET_GEAR,    STR_QM_SETTINGS,     1},
     [ITEM_ACHIEVEMENTS] = {ASSET_TROPHY,  STR_QM_ACHIEVEMENTS, 1},
     [ITEM_NETWORK]      = {ASSET_WIFI_SMALL, STR_QM_NETWORK,   0},
-    [ITEM_CLOCK]        = {ASSET_CLOCK,   STR_QM_CLOCK,        1},
+    [ITEM_TOOLS]        = {ASSET_WRENCH,  STR_QM_TOOLS,        0},
     [ITEM_COLLECTIONS]  = {ASSET_STAR,    STR_QM_COLLECTIONS,  1},
     [ITEM_ABOUT]        = {ASSET_GAMEPAD, STR_QM_ABOUT,        1},
+    [ITEM_CLOCK]        = {ASSET_CLOCK,   STR_QM_CLOCK,        1},
 };
 
 enum { SCR_ROW, SCR_SETTINGS, SCR_ACHIEVEMENTS, SCR_NETWORK, SCR_CLOCK, SCR_ABOUT, SCR_CONFIRM, SCR_MESSAGE, SCR_USB_BUSY,
        SCR_WIFI_SCAN, SCR_WIFI_LIST, SCR_WIFI_KB, SCR_COUNT };
 
 // the rows of the option pages
-enum { SET_LANGUAGE, SET_AUTO_SLEEP, SET_SLEEP_OFF, SET_CLOCK_DATE, SET_KIDS, SET_RESET_NB, SET_COUNT };
+enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME, SET_RESET_NB, SET_COUNT };
 enum { RA_ENABLED, RA_SOUND, RA_NOTIFY, RA_COUNT };
 enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF, NET_WIFI, NET_EJECT, NET_COUNT }; // NET_WIFI: only with a WiFi dongle; NET_EJECT: only with a stick mounted
 static const struct {
@@ -79,9 +83,13 @@ static const struct {
 
 enum { CONFIRM_KIDS, CONFIRM_NB, CONFIRM_NB2, CONFIRM_USB };
 
-static const int auto_sleep_minutes[] = {0, 1, 2, 5, 10}; // GetAutoSleep()
+// Sleep / Power Off is one row of pairs, picked by the auto sleep index
+// (GetAutoSleep: off, 1, 2, 5, 10 minutes). Each one sets the power off
+// index that goes with it (GetSleepPowerOff: 5, 10, 15 minutes asleep);
+// with auto sleep off it still applies to sleeping with the power button.
+static const int auto_sleep_minutes[] = {0, 1, 2, 5, 10};
+static const int sleep_power_off[] = {2, 0, 0, 1, 2};
 #define AUTO_SLEEP_COUNT 5
-#define SLEEP_OFF_COUNT 3 // 5, 10, 15 minutes: GetSleepPowerOff()
 static const int notify_labels[] = {STR_QM_NOTIFY_ALL, STR_QM_NOTIFY_UNLOCKS, STR_QM_NOTIFY_GENERAL, STR_QM_OFF};
 #define NOTIFY_COUNT 4
 // the date next to the time: a flat battery puts the clock back to 1970, and
@@ -100,7 +108,7 @@ static struct {
     int screen;
     int back; // where a dialog returns to
     int item; // the icon picked, index into shown[]
-    int shown[ITEM_COUNT];
+    int shown[ITEM_ROW_COUNT];
     int shown_count;
     int sel[SCR_COUNT];
     int confirm;
@@ -566,7 +574,7 @@ static void qm_refreshItems(void) {
     int picked = qm.shown_count ? qm.shown[qm.item] : ITEM_SETTINGS;
     qm.shown_count = 0;
     qm.item = 0;
-    for (int i = 0; i < ITEM_COUNT; i++) {
+    for (int i = 0; i < ITEM_ROW_COUNT; i++) {
         if (qm.kids && !items[i].kids) continue;
         if (i == picked) qm.item = qm.shown_count;
         qm.shown[qm.shown_count++] = i;
@@ -602,6 +610,18 @@ void QM_open(void) {
     qm.minute = -1;
     qm.ip_at = 0;
     if (USB_hasNetwork(USB_getMode())) qm_readIP();
+}
+
+/**
+ * @brief Opens the Quick Menu on its Tools icon: B in Tools comes back here.
+ *
+ * The icon row's selection is kept between opens, but not across a restart
+ * (back from a tool's pak), so it is set here every time.
+ */
+void QM_openTools(void) {
+    QM_open();
+    for (int i = 0; i < qm.shown_count; i++)
+        if (qm.shown[i] == ITEM_TOOLS) qm.item = i;
 }
 
 static void qm_close(void) {
@@ -645,7 +665,7 @@ static int qm_rows(int screen, int* rows) {
 static int qm_rowLabel(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS: {
-        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_AUTO_SLEEP, STR_QM_SLEEP_OFF, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_NB_MENU_RESET};
+        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_SLEEP_POWER, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_QM_SET_TIME, STR_NB_MENU_RESET};
         return ids[row];
     }
     case SCR_ACHIEVEMENTS: {
@@ -659,7 +679,7 @@ static int qm_rowLabel(int screen, int row) {
 static int qm_rowDesc(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS: {
-        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_AUTO_SLEEP, STR_QM_DESC_SLEEP_OFF, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_RESET_NB};
+        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_SLEEP_POWER, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_SET_TIME, STR_QM_DESC_RESET_NB};
         return ids[row];
     }
     case SCR_ACHIEVEMENTS: {
@@ -677,12 +697,11 @@ static int qm_valueCount(int screen, int row) {
     case SCR_SETTINGS:
         switch (row) {
         case SET_LANGUAGE: return I18N_count();
-        case SET_AUTO_SLEEP: return AUTO_SLEEP_COUNT;
-        case SET_SLEEP_OFF: return SLEEP_OFF_COUNT;
+        case SET_SLEEP: return AUTO_SLEEP_COUNT;
         case SET_CLOCK_DATE: return DATE_COUNT;
         case SET_KIDS: return 2;
         }
-        return 0; // Reset NekoBit only does something
+        return 0; // Change Time / Date and Reset NekoBit only do something
     case SCR_ACHIEVEMENTS: return row == RA_NOTIFY ? NOTIFY_COUNT : 2;
     case SCR_NETWORK: return row == NET_EJECT || row == NET_WIFI ? 1 : 3; // see qm_valueText
     }
@@ -694,8 +713,7 @@ static int qm_valueIndex(int screen, int row) {
     case SCR_SETTINGS:
         switch (row) {
         case SET_LANGUAGE: return I18N_index();
-        case SET_AUTO_SLEEP: return qm_min(qm_max(GetAutoSleep(), 0), AUTO_SLEEP_COUNT - 1);
-        case SET_SLEEP_OFF: return qm_min(qm_max(GetSleepPowerOff(), 0), SLEEP_OFF_COUNT - 1);
+        case SET_SLEEP: return qm_min(qm_max(GetAutoSleep(), 0), AUTO_SLEEP_COUNT - 1);
         case SET_CLOCK_DATE: return qm.clock_date;
         case SET_KIDS: return qm.kids;
         }
@@ -720,11 +738,13 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
     case SCR_SETTINGS:
         switch (row) {
         case SET_LANGUAGE: snprintf(out, size, "%s", I18N_name(i)); break;
-        case SET_AUTO_SLEEP:
-            if (i == 0) snprintf(out, size, "%s", T(STR_QM_OFF));
-            else snprintf(out, size, T(STR_QM_MINUTES), auto_sleep_minutes[i]);
+        case SET_SLEEP: { // "2 / 5 min", "Off / 15 min"
+            char off[32];
+            snprintf(off, sizeof(off), T(STR_QM_MINUTES), (sleep_power_off[i] + 1) * 5);
+            if (i == 0) snprintf(out, size, "%s / %s", T(STR_QM_OFF), off);
+            else snprintf(out, size, "%i / %s", auto_sleep_minutes[i], off);
             break;
-        case SET_SLEEP_OFF: snprintf(out, size, T(STR_QM_MINUTES), (i + 1) * 5); break;
+        }
         case SET_CLOCK_DATE: snprintf(out, size, "%s", T(date_labels[i])); break;
         case SET_KIDS: snprintf(out, size, "%s", T(i ? STR_QM_ON : STR_QM_OFF)); break;
         }
@@ -756,14 +776,13 @@ static void qm_change(int screen, int row, int dir) {
             I18N_setLanguage(I18N_code(qm_wrap(I18N_index() + dir, I18N_count())));
             qm.language_dirty = 1;
             break;
-        case SET_AUTO_SLEEP:
-            SetAutoSleep(qm_wrap(GetAutoSleep() + dir, AUTO_SLEEP_COUNT));
+        case SET_SLEEP: {
+            int i = qm_wrap(qm_valueIndex(SCR_SETTINGS, SET_SLEEP) + dir, AUTO_SLEEP_COUNT);
+            SetAutoSleep(i);
+            SetSleepPowerOff(sleep_power_off[i]);
             qm.settings_dirty = 1;
             break;
-        case SET_SLEEP_OFF:
-            SetSleepPowerOff(qm_wrap(GetSleepPowerOff() + dir, SLEEP_OFF_COUNT));
-            qm.settings_dirty = 1;
-            break;
+        }
         case SET_CLOCK_DATE:
             qm.clock_date = qm_wrap(qm.clock_date + dir, DATE_COUNT);
             if (qm.clock_date == DATE_NONE) unlink(QM_DATE_PATH);
@@ -798,10 +817,13 @@ static void qm_setKids(int on) {
         if (rows[i] == SET_KIDS) qm.sel[SCR_SETTINGS] = i;
 }
 
+static void qm_clockLoad(void);
+
 static void qm_activate(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS:
         if (row == SET_RESET_NB) qm_dialog(SCR_CONFIRM, CONFIRM_NB);
+        else if (row == SET_TIME) { qm_clockLoad(); qm.screen = SCR_CLOCK; }
         else if (row == SET_KIDS) {
             if (!qm.kids) qm_dialog(SCR_CONFIRM, CONFIRM_KIDS);
             else if (PAD_isPressed(BTN_L1) && PAD_isPressed(BTN_R1)) qm_setKids(0);
@@ -933,9 +955,9 @@ static int qm_clockInput(void) {
     else if (PAD_justRepeated(BTN_RIGHT)) qm.clock.cursor = qm_wrap(qm.clock.cursor + 1, qm_clockFields());
     else if (PAD_justPressed(BTN_A)) {
         qm_clockSave();
-        qm.screen = SCR_ROW;
+        qm.screen = SCR_SETTINGS; // its row there, still selected
     }
-    else if (PAD_justPressed(BTN_B)) qm.screen = SCR_ROW;
+    else if (PAD_justPressed(BTN_B)) qm.screen = SCR_SETTINGS;
     else if (PAD_justPressed(BTN_SELECT)) {
         qm.show_24hour = !qm.show_24hour;
         if (qm.show_24hour) putFile(QM_24HOUR_PATH, "");
@@ -998,7 +1020,10 @@ int QM_input(int* action) {
             case ITEM_SETTINGS: qm.screen = SCR_SETTINGS; break;
             case ITEM_ACHIEVEMENTS: qm.screen = SCR_ACHIEVEMENTS; break;
             case ITEM_NETWORK: qm.screen = SCR_NETWORK; break;
-            case ITEM_CLOCK: qm_clockLoad(); qm.screen = SCR_CLOCK; break;
+            case ITEM_TOOLS:
+                qm_close();
+                *action = QM_TOOLS;
+                break;
             case ITEM_ABOUT: qm.screen = SCR_ABOUT; break;
             case ITEM_COLLECTIONS:
                 qm_close();

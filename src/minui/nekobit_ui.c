@@ -18,6 +18,7 @@
 // its level and stats) gets the rest; the mission lists get 60/40.
 // Under the title, so a row fewer than minui's list
 #define NBUI_ROWS (MAIN_ROW_COUNT - 1)
+_Static_assert(NB_MAX_OFFERS <= NBUI_ROWS, "the offers must fit on one screen");
 #define NBUI_TOP SCALE1(PADDING + PILL_SIZE + 4) // the first row's y
 #define NBUI_BADGE_UI   COLOR_GRAY      // NekoBit's face and banners: on the UI
 #define NBUI_BADGE_MAIN (SDL_Color){TRIAD_DARK_GRAY} // NekoBit's face and banners: on main menu
@@ -284,7 +285,8 @@ static void nbui_label(int screen, int i, char* out, size_t size) {
         if (ui.acts[i] == ACT_GO) {
             NB_Target t;
             NB_target(&s->missions[ui.act_slot], &t);
-            snprintf(out, size, "%s", T(t.select[0] ? STR_NB_GO_GAME : STR_NB_GO_SYSTEM));
+            int app = NB_isApp(s->missions[ui.act_slot].type);
+            snprintf(out, size, "%s", T(app ? STR_NB_GO_APP : t.select[0] ? STR_NB_GO_GAME : STR_NB_GO_SYSTEM));
         }
         else snprintf(out, size, "%s", T(STR_NB_CANCEL_MISSION));
         break;
@@ -650,7 +652,12 @@ static void nbui_cardMission(SDL_Surface* dst, SDL_Rect* card, const NB_Mission*
 
     NB_describe(m, desc, sizeof(desc));
     sys[0] = progress[0] = set[0] = '\0';
-    if (m->system[0] && strcmp(m->system, m->title)) snprintf(sys, sizeof(sys), "%s", m->system);
+    const char* system = NB_systemName(m);
+    char label[128];
+    snprintf(label, sizeof(label), "%s", m->title);
+    if (NB_isApp(m->type))
+        NB_label(m, label, sizeof(label)); // the title as shown: the app's current name
+    if (system[0] && strcmp(system, label)) snprintf(sys, sizeof(sys), "%s", system);
     int is_play = m->type >= NB_MIS_PLAY_GAME && m->type <= NB_MIS_PLAY_ANY;
     if (accepted) {
         if (is_play) {
@@ -659,7 +666,8 @@ static void nbui_cardMission(SDL_Surface* dst, SDL_Rect* card, const NB_Mission*
             NB_formatTime((uint32_t)m->target * 60, goal, sizeof(goal));
             snprintf(progress, sizeof(progress), T(STR_NB_PROGRESS_TIME), done, goal);
         }
-        else snprintf(progress, sizeof(progress), T(STR_NB_PROGRESS_ACH), (int)m->progress, (int)m->target);
+        else snprintf(progress, sizeof(progress), T(NB_isApp(m->type) ? STR_NB_PROGRESS_COUNT : STR_NB_PROGRESS_ACH),
+                      (int)m->progress, (int)m->target);
     }
     if (m->type == NB_MIS_ACH_GAME && m->ra_total) // how far into the set
         snprintf(set, sizeof(set), T(STR_NB_M_ACH_PROGRESS), (int)m->ra_unlocked, (int)m->ra_total);
@@ -983,6 +991,7 @@ void NBUI_drawBanner(SDL_Surface* dst) {
         break;
     case NB_EV_MILESTONE: snprintf(text, sizeof(text), T(STR_NB_EV_MILESTONE), ev->a, ev->text, ev->b); break;
     case NB_EV_MASTERY: snprintf(text, sizeof(text), T(STR_NB_EV_MASTERY), ev->text, ev->b); break;
+    case NB_EV_APP: snprintf(text, sizeof(text), T(ev->s), ev->text, ev->a, ev->b); break;
     default: snprintf(text, sizeof(text), T(ev->a), ev->b); break;
     }
     char line[256], fit[256];

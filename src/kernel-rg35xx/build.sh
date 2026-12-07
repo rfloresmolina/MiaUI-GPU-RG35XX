@@ -1,10 +1,11 @@
 #!/bin/bash
-# Builds the RG35XX kernel from source: rg35xx-cfw/s500_kernel @81cc77b592 + patches/ + config/rg35xx-test.config,
+# Builds the RG35XX kernel from source: rg35xx-cfw/s500_kernel @81cc77b592 + patches/ + config/rg35xx.config,
 # with the Linaro GCC 4.9.4 toolchain (the compiler of the console's kernel), in the koriki-soh Docker image.
 #
-#   build.sh            -> build/out/arch/arm/boot/zImage, build/out/uImage, build/out modules
+#   build.sh            -> uImage-rg35xx (next to this script); objects stay in build/out for incremental rebuilds
 #
-# Env: BUILD_DIR (default: <this dir>/build), SRC_TARBALL (a local copy of the source archive, skips the download).
+# Env: BUILD_DIR (default: <this dir>/build), SRC_TARBALL (a local copy of the source archive, skips the download),
+#      KCONFIG (the config to build, default config/rg35xx.config).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -32,12 +33,12 @@ fi
 [ -d "$BUILD_DIR/$TC" ] || tar xJf "$REPO/$TC.tar.xz" -C "$BUILD_DIR"
 
 mkdir -p "$BUILD_DIR/out"
-cp "$HERE/config/rg35xx-test.config" "$BUILD_DIR/out/.config"
+cp "${KCONFIG:-$HERE/config/rg35xx.config}" "$BUILD_DIR/out/.config"
 
 docker run --rm -v "$BUILD_DIR:/kb" -w "/kb/s500_kernel-$COMMIT" \
     -e KBUILD_BUILD_USER=koriki -e KBUILD_BUILD_HOST=rg35xx-test koriki-soh bash -c "
     X='ARCH=arm CROSS_COMPILE=/kb/$TC/bin/arm-linux-gnueabihf- O=/kb/out HOSTCFLAGS=-fcommon'
     make \$X olddefconfig && make \$X -j\$(nproc) zImage modules && chmod -R a+rwX /kb/out"
 
-python3 "$HERE/tools/mkuimage.py" "$BUILD_DIR/out/arch/arm/boot/zImage" "$BUILD_DIR/out/uImage"
-echo "uImage: $BUILD_DIR/out/uImage"
+python3 "$HERE/tools/mkuimage.py" "$BUILD_DIR/out/arch/arm/boot/zImage" "$HERE/uImage-rg35xx"
+echo "uImage: $HERE/uImage-rg35xx"

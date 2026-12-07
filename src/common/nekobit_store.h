@@ -27,11 +27,13 @@
 #define NB_TMP_STATE   NB_TMP_DIR "/state.bin"
 #define NB_TMP_SESSION NB_TMP_DIR "/session.bin"
 #define NB_TMP_DIRTY   NB_TMP_DIR "/dirty" // exists while the card is behind
+#define NB_TMP_EVENTS  NB_TMP_DIR "/events.bin" // native apps' journal (nekobit_events.h)
 
 #define NB_SD_DIR    SHARED_USERDATA_PATH "/NekoBit"
 #define NB_SD_STATE  NB_SD_DIR "/nekobit.bin"
 #define NB_SD_BACKUP NB_SD_DIR "/nekobit.bak"   // the state before the last flush
 #define NB_SD_ORPHAN NB_SD_DIR "/session.bin"   // a game that was running at power-off
+#define NB_SD_EVENTS NB_SD_DIR "/events.bin"    // the apps' journal at power-off
 
 #define NB_STATE_MAX (64 * 1024) // generous: the state is ~15 KB
 
@@ -143,8 +145,19 @@ static inline int NB_flushToCard(void) {
         else failed = 1;
     }
 
+    // an app (NekoReader, NekoChess) is running: what it reported since minui
+    // last settled the journal goes to the card, for the next boot to settle
+    // and remove. It replaces any copy still there: that one was settled by
+    // this boot, and the state written next carries what it paid.
+    int size = NB_readFile(NB_TMP_EVENTS, buf, sizeof(buf));
+    if (size > 0) {
+        mkdir(NB_SD_DIR, 0755);
+        if (NB_writeFile(NB_SD_EVENTS, buf, size, 1) == 0) written++;
+        else failed = 1;
+    }
+
     if (access(NB_TMP_DIRTY, F_OK) == 0) {
-        int size = NB_readFile(NB_TMP_STATE, buf, sizeof(buf));
+        size = NB_readFile(NB_TMP_STATE, buf, sizeof(buf));
         if (size > 0) {
             mkdir(NB_SD_DIR, 0755);
             rename(NB_SD_STATE, NB_SD_BACKUP); // the loader falls back to it

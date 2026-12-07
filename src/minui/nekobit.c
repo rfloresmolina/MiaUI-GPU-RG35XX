@@ -13,6 +13,7 @@
 #include "utils.h"
 #include "i18n.h"
 #include "nekobit.h"
+#include "nekobit_events.h"
 
 // A session shorter than this was a launch that failed or was backed out of
 #define NB_MIN_SESSION 10
@@ -118,21 +119,27 @@ static char* nb_readAll(const char* path) { // malloc'd, NUL terminated
     return buf;
 }
 
-static void nb_event(int kind, int a, int b, const char* text) {
+/**
+ * @brief Queues a banner.
+ * @return the banner (a level-up run's existing one), NULL if the queue is full
+ */
+static NB_Event* nb_event(int kind, int a, int b, const char* text) {
     if (kind == NB_EV_LEVEL) { // a run of level-ups is one banner, with the level it ended on
         for (int i = 0; i < event_count; i++) {
             NB_Event* ev = &events[(event_head + i) % (sizeof(events) / sizeof(events[0]))];
             if (ev->kind != NB_EV_LEVEL) continue;
             ev->a = a;
-            return;
+            return ev;
         }
     }
-    if (event_count == (int)(sizeof(events) / sizeof(events[0]))) return; // the player won't read more
+    if (event_count == (int)(sizeof(events) / sizeof(events[0]))) return NULL; // the player won't read more
     NB_Event* ev = &events[(event_head + event_count++) % (sizeof(events) / sizeof(events[0]))];
     ev->kind = kind;
     ev->a = a;
     ev->b = b;
+    ev->s = 0;
     nb_copy(ev->text, text ? text : "", sizeof(ev->text));
+    return ev;
 }
 
 int NB_popEvent(NB_Event* out) {
@@ -270,6 +277,7 @@ static void nb_moodUp(int allow_excited) {
 }
 
 static int leveled = 0; // a level went up since NB_init: worth a card write
+static int journal_on_card = 0; // this boot settled the card's journal: NB_init removes it
 
 // The level curve, with no cap: leaving level 1 costs 100 XP, and each level
 // after costs 8% more than the one before up to level 30, then 16% more for
@@ -422,6 +430,11 @@ static void nb_describeParts(int type, int flavor, int target, const char* title
         }
         break;
     case NB_MIS_ACH_SYSTEM: snprintf(out, size, T(STR_NB_M_ACH_SYSTEM), title); break;
+    case NB_MIS_READ_ENDING: snprintf(out, size, T(STR_NB_M_READ_ENDING), title); break;
+    case NB_MIS_CHESS_PUZZLES: snprintf(out, size, T(STR_NB_M_CHESS_PUZZLES), target); break;
+    case NB_MIS_CHESS_WIN: // the level is the flavour
+        snprintf(out, size, T(STR_NB_M_CHESS_WIN), T(STR_NB_CH_LEVEL_0 + (flavor < NB_CH_LEVELS ? flavor : 0)));
+        break;
     default: out[0] = '\0'; break;
     }
 }
@@ -430,12 +443,30 @@ void NB_describe(const NB_Mission* m, char* out, size_t size) {
     nb_describeParts(m->type, m->flavor, m->target, m->title, out, size);
 }
 
+/**
+ * @brief The system line of a mission's card. An app mission names the app as it is
+ *        called now, not as the save kept it (the apps had other names before).
+ * @param m The mission.
+ * @return The name to show (static or the mission's own field).
+ */
+const char* NB_systemName(const NB_Mission* m) {
+    switch (m->type) {
+    case NB_MIS_READ_ENDING: return NB_NAME_READER;
+    case NB_MIS_CHESS_PUZZLES:
+    case NB_MIS_CHESS_WIN: return NB_NAME_CHESS;
+    default: return m->system;
+    }
+}
+
 void NB_label(const NB_Mission* m, char* out, size_t size) {
     switch (m->type) {
     case NB_MIS_PLAY_GAME:
     case NB_MIS_PLAY_SYSTEM:
     case NB_MIS_ACH_GAME:
-    case NB_MIS_ACH_SYSTEM: snprintf(out, size, "%s", m->title); break;
+    case NB_MIS_ACH_SYSTEM:
+    case NB_MIS_READ_ENDING: snprintf(out, size, "%s", m->title); break;
+    case NB_MIS_CHESS_PUZZLES:
+    case NB_MIS_CHESS_WIN: snprintf(out, size, "%s", NB_NAME_CHESS); break; // the app as it's called now
     case NB_MIS_PLAY_ANY:
     case NB_MIS_ACH_ANY: snprintf(out, size, "%s", T(STR_NB_L_ANY)); break;
     case NB_MIS_PLAY_SURPRISE: snprintf(out, size, "%s", T(STR_NB_L_SURPRISE)); break;
@@ -877,6 +908,297 @@ void NB_endSession(const NB_Session* s, uint32_t elapsed, uint32_t wall_end) {
 }
 
 ///////////////////////////////////////
+// native apps (common/nekobit_events.h)
+//
+// NekoReader and NekoChess report facts to a journal; this is where they turn
+// into XP, on the same curve and level scaling as everything else. A
+// discovery (an ending, a page, a puzzle, a first, a level's first win) pays
+// once ever through the paid ledger, keyed by content: a deleted save, a
+// copied book or a puzzle solved again pays nothing. A repeatable reward (a
+// win, a draw, a game played to the end) pays only when the app says its own
+// budget allows it (NB_CH_REPEAT): NekoChess counts that in its signed stats,
+// so NekoBit's save keeps its version 1 layout. A record that doesn't check
+// out, or that no rule knows, pays nothing.
+
+// the apps' ledger keys: bit 62, apart from RA ids (32 bits) and set marks
+// (bit 63). `sub` (0-15) tells apart one fact's several rewards.
+#define NB_KEY_APP(app, kind, sub, key) \
+    ((1ull << 62) | ((uint64_t)(app) << 54) | ((uint64_t)((kind) | (sub) << 6) << 44) | ((uint64_t)(key) & ((1ull << 44) - 1)))
+
+static const int NB_PUZZLE_XP[NB_CH_SEC_COUNT] = {15, 25, 40, 60, 25, 30, 15}; // mate in 1-4, pattern, tactic, opening
+static const int NB_FIRST_XP[NB_CH_FIRST_COUNT] = {20, 30, 40, 50};          // castle, promotion, en passant, checkmate
+static const int NB_WIN_XP[NB_CH_LEVELS] = {80, 150, 300, 500, 800};         // a first win, Beginner..Master
+static const int NB_SURVIVE_MOVES[3] = {20, 40, 60};
+static const int NB_SURVIVE_XP[3] = {15, 30, 50};
+#define NB_DRAW_FULL_MOVES 40 // a draw's reward grows from the minimum to here
+#define NB_HELD_OUT_MOVES 25  // a long loss gets a kind word (no XP)
+
+/**
+ * @brief Queues an app banner, printf(T(one), text, a, b). With `many`, the
+ *        same news about the same book or level already queued becomes one
+ *        banner: printf(T(many), text, count, xp summed).
+ */
+static void nb_appBanner(int one, int many, const char* text, int a, int b) {
+    char key[NB_TITLE_LEN];
+    nb_copy(key, text, sizeof(key));
+    for (int i = 0; many && i < event_count; i++) {
+        NB_Event* ev = &events[(event_head + i) % (sizeof(events) / sizeof(events[0]))];
+        if (ev->kind != NB_EV_APP || (ev->s != one && ev->s != many) || strcmp(ev->text, key)) continue;
+        if (ev->s == one) { // the first one's XP was in a
+            ev->b = ev->a + a;
+            ev->a = 2;
+            ev->s = many;
+        }
+        else {
+            ev->a++;
+            ev->b += a;
+        }
+        return;
+    }
+    NB_Event* ev = nb_event(NB_EV_APP, a, b, text);
+    if (ev) ev->s = one;
+}
+
+/**
+ * @brief Pays an app reward: `xp` at level 1, scaled to the player's level.
+ * @param excited a big moment (a level's first win): NekoBit gets excited
+ */
+static void nb_appPay(int xp, int one, int many, const char* text, int excited) {
+    xp = nb_scaled(xp);
+    nb_appBanner(one, many, text, xp, 0);
+    if (excited) S.mood = NB_MOOD_EXCITED;
+    else nb_moodUp(0);
+    nb_addXp(xp);
+}
+
+/**
+ * @brief A book or Academy section fully done: a mastery, as for an RA set
+ *        (the Golden Guarantee's count included).
+ * @param text     Banner text.
+ * @param permille Share of a whole mastery's XP, 1..1000 (a small book's is less).
+ */
+static void nb_appMastery(const char* text, int permille) {
+    int xp = (int)((int64_t)NB_masteryXp(S.level, S.masteries, S.xp_next) * permille / 1000);
+    S.masteries++;
+    nb_event(NB_EV_MASTERY, 100, xp, text);
+    S.mood = NB_MOOD_EXCITED;
+    nb_addXp(xp);
+}
+
+/**
+ * @brief An Academy section at `done` of `total`: each 25/50/75% mark pays
+ *        once ever, like an RA set's, and 100% is a mastery (paid alone: the
+ *        marks it crosses with it are only marked).
+ */
+static void nb_appSection(int app, int kind, uint64_t key, int done, int total, const char* text) {
+    if (total <= 0 || done <= 0) return;
+    if (done > total) done = total;
+    int unpaid = 0;
+    for (int i = 0; i < 4; i++)
+        if (done * 100 >= 25 * (i + 1) * total && !NB_paidOnce(NB_KEY_APP(app, kind, i, key))) unpaid |= 1 << i;
+    if (unpaid & 8) {
+        nb_appMastery(text, 1000);
+        return;
+    }
+    int xp = 0, percent = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!(unpaid >> i & 1)) continue;
+        xp += NB_MILESTONE_XP[i];
+        percent = 25 * (i + 1);
+    }
+    if (!xp) return;
+    xp = nb_scaled(xp);
+    nb_appBanner(STR_NB_APP_SECTION, 0, text, percent, xp);
+    nb_moodUp(1);
+    nb_addXp(xp);
+}
+
+/**
+ * @brief An app mission moves on by one: each accepted mission of `type` this fact is for.
+ * @param type  NB_MIS_READ_ENDING, NB_MIS_CHESS_PUZZLES or NB_MIS_CHESS_WIN.
+ * @param book  NB_MIS_READ_ENDING: the book's key, low 32 bits (NB_RD_BOOK32).
+ * @param level NB_MIS_CHESS_WIN: the level beaten (the mission's or harder counts).
+ */
+static void nb_appProgress(int type, uint32_t book, int level) {
+    char hash[9];
+    snprintf(hash, sizeof(hash), "%08x", book);
+    for (int i = 0; i < NB_MAX_MISSIONS; i++) {
+        NB_Mission* m = &S.missions[i];
+        if (m->type != type || (type == NB_MIS_READ_ENDING && strcmp(m->hash, hash)) ||
+            (type == NB_MIS_CHESS_WIN && level < m->flavor))
+            continue;
+        m->progress++;
+        nb_checkDone(i);
+    }
+}
+
+// Gamebooks (anyone can make one): a book smaller than this is a draft and pays
+// nothing, and nothing of it is marked paid, so the finished book still pays.
+#define NB_RD_MIN_NODES  32
+#define NB_RD_MIN_WORDS  2000
+// From this size an ending and a book's mastery pay in full; smaller books, in proportion.
+#define NB_RD_FULL_NODES 80
+#define NB_RD_FULL_WORDS 8000
+#define NB_RD_MIN_READ   2 // an ending reached with fewer decisions read (not skimmed) pays nothing
+
+/**
+ * @brief How much of an ending's or a mastery's XP a gamebook earns, by its size.
+ * @param size The record's NB_RD_SIZE().
+ * @return 0 for a draft-sized book (under 32 pages or 2000 words), else 1..1000: the smaller of its pages and words
+ *         against a full-length book's, capped at 1000.
+ */
+int NB_readerShare(int32_t size) {
+    int nodes = NB_RD_NODES(size), words = NB_RD_WORDS(size);
+    if (nodes < NB_RD_MIN_NODES || words < NB_RD_MIN_WORDS) return 0;
+    int by_nodes = nodes * 1000 / NB_RD_FULL_NODES, by_words = words * 1000 / NB_RD_FULL_WORDS;
+    int share = by_nodes < by_words ? by_nodes : by_words;
+    return share > 1000 ? 1000 : share;
+}
+
+/** @brief NekoReader's facts (.cyoa gamebooks). */
+static void nb_readerEvent(const NB_AppEvent* e, const char* text) {
+    const int app = NB_APP_READER;
+    int share = NB_readerShare(e->c);
+    if (!share) return; // a draft-sized book: nothing paid, nothing marked
+    switch (e->kind) {
+    case NB_RD_ENDING: { // read rather than skimmed, and longer journeys pay more
+        if (e->a < NB_RD_MIN_READ || NB_paidOnce(NB_KEY_APP(app, e->kind, 0, e->key))) return;
+        int decisions = e->a > 12 ? 12 : e->a;
+        nb_appPay((40 + 5 * decisions) * share / 1000, STR_NB_APP_ENDING, STR_NB_APP_ENDINGS, text, 0);
+        nb_appProgress(NB_MIS_READ_ENDING, (uint32_t)e->b, 0); // only an ending that paid
+        break;
+    }
+    case NB_RD_DEATH: // the first death in a book: brave, not farmable
+        if (!NB_paidOnce(NB_KEY_APP(app, e->kind, 0, e->key))) nb_appPay(15, STR_NB_APP_DEATH, 0, text, 0);
+        break;
+    case NB_RD_PAGE:
+        if (!NB_paidOnce(NB_KEY_APP(app, e->kind, 0, e->key))) nb_appPay(10, STR_NB_APP_PAGE, STR_NB_APP_PAGES, text, 0);
+        break;
+    case NB_RD_ITEM: // the first 5 items of a book, whichever they are
+        if (e->a >= 1 && e->a <= 5 && !NB_paidOnce(NB_KEY_APP(app, e->kind, e->a, e->key)))
+            nb_appPay(10, STR_NB_APP_ITEM, STR_NB_APP_ITEMS, text, 0);
+        break;
+    case NB_RD_PAGES: { // half and all of a book's special pages
+        if (e->b < 2 || e->a <= 0) return;
+        int a = e->a > e->b ? e->b : e->a, xp = 0, percent = 0;
+        for (int i = 0; i < 2; i++) {
+            int mark = 50 * (i + 1);
+            if (a * 100 < mark * e->b || NB_paidOnce(NB_KEY_APP(app, e->kind, i, e->key))) continue;
+            xp += 50 * (i + 1);
+            percent = mark;
+        }
+        if (!xp) return;
+        xp = nb_scaled(xp);
+        nb_appBanner(STR_NB_APP_EXPLORED, 0, text, percent, xp);
+        nb_moodUp(0);
+        nb_addXp(xp);
+        break;
+    }
+    case NB_RD_VICTORIES: // every victory found: a mastery, a smaller one for a smaller book
+        if (e->b >= 2 && e->a >= e->b && !NB_paidOnce(NB_KEY_APP(app, e->kind, 0, e->key)))
+            nb_appMastery(text, share);
+        break;
+    }
+}
+
+/** @brief NekoChess's facts. Games vs the AI only: two-player ones are never reported. */
+static void nb_chessEvent(const NB_AppEvent* e, const char* text) {
+    const int app = NB_APP_CHESS;
+    int level = e->a;
+    switch (e->kind) {
+    case NB_CH_PUZZLE: {
+        if (e->a < 0 || e->a >= NB_CH_SEC_COUNT || NB_paidOnce(NB_KEY_APP(app, e->kind, 0, e->key))) return;
+        int xp = NB_PUZZLE_XP[e->a];
+        if (e->b) xp /= 2; // solved with a hint: still learned something
+        nb_appPay(xp, STR_NB_APP_PUZZLE, STR_NB_APP_PUZZLES, text, 0);
+        nb_appProgress(NB_MIS_CHESS_PUZZLES, 0, 0); // first solves only
+        break;
+    }
+    case NB_CH_SECTION: nb_appSection(app, e->kind, e->key, e->a, e->b, text); break;
+    case NB_CH_FIRST:
+        if (e->key < NB_CH_FIRST_COUNT && !NB_paidOnce(NB_KEY_APP(app, e->kind, 0, e->key)))
+            nb_appPay(NB_FIRST_XP[e->key], STR_NB_APP_FIRST, 0, text, 0);
+        break;
+    case NB_CH_WIN: {
+        if (level < 0 || level >= NB_CH_LEVELS) return;
+        int first = !NB_paidOnce(NB_KEY_APP(app, e->kind, 0, level));
+        int hardcore = (e->c & NB_CH_HARDCORE) && !NB_paidOnce(NB_KEY_APP(app, e->kind, 1, level));
+        int xp = (first ? NB_WIN_XP[level] : 0) + (hardcore ? NB_WIN_XP[level] / 2 : 0);
+        if (first) nb_appPay(xp, STR_NB_APP_FIRST_WIN, 0, text, 1);
+        else if (hardcore) nb_appPay(xp, STR_NB_APP_WIN, 0, text, 1);
+        else if (e->c & NB_CH_REPEAT) {
+            xp = NB_WIN_XP[level] * 15 / 100;
+            if (e->c & NB_CH_ASSISTED) xp /= 2;
+            nb_appPay(xp, STR_NB_APP_WIN, STR_NB_APP_WINS, text, 0);
+        }
+        nb_appProgress(NB_MIS_CHESS_WIN, 0, level); // any win NekoChess validated, paid or not
+        break;
+    }
+    case NB_CH_DRAW: { // a quarter of the level's first win, growing with the game's length
+        if (level < 0 || level >= NB_CH_LEVELS || e->b < NB_CH_DRAW_MIN_MOVES || !(e->c & NB_CH_REPEAT)) return;
+        int moves = e->b > NB_DRAW_FULL_MOVES ? NB_DRAW_FULL_MOVES : e->b;
+        int xp = NB_WIN_XP[level] / 4 * (moves - NB_CH_DRAW_MIN_MOVES) / (NB_DRAW_FULL_MOVES - NB_CH_DRAW_MIN_MOVES);
+        if (xp > 0) nb_appPay(xp, STR_NB_APP_DRAW, STR_NB_APP_DRAWS, text, 0);
+        break;
+    }
+    case NB_CH_LOSS: {
+        if (level < 0 || level >= NB_CH_LEVELS) return;
+        int paid = 0;
+        if (!(e->c & NB_CH_RESIGNED)) { // resigning pays nothing
+            if (e->b >= NB_CH_GAME_MIN_MOVES && (e->c & NB_CH_REPEAT)) {
+                nb_appPay(10, STR_NB_APP_GAME, STR_NB_APP_GAMES, text, 0);
+                paid = 1;
+            }
+            int xp = 0, mark = 0;
+            for (int i = 0; i < 3; i++) {
+                if (e->b < NB_SURVIVE_MOVES[i] || NB_paidOnce(NB_KEY_APP(app, e->kind, i, level))) continue;
+                xp += NB_SURVIVE_XP[i];
+                mark = NB_SURVIVE_MOVES[i];
+            }
+            if (xp) {
+                xp = nb_scaled(xp);
+                nb_appBanner(STR_NB_APP_SURVIVED, 0, text, mark, xp);
+                nb_moodUp(0);
+                nb_addXp(xp);
+                paid = 1;
+            }
+        }
+        // nothing to pay, but a long fight deserves a word (never a sad NekoBit)
+        if (!paid && e->b >= NB_HELD_OUT_MOVES) nb_appBanner(STR_NB_APP_HELD_OUT, 0, text, e->b, 0);
+        break;
+    }
+    }
+}
+
+/**
+ * @brief Settles journal records in `buf` (whole NB_AppEvent records; a
+ *        partial one at the end is ignored).
+ * @return the records that checked out
+ */
+static int nb_settleRecords(const uint8_t* buf, int size) {
+    int valid = 0;
+    for (int at = 0; at + (int)sizeof(NB_AppEvent) <= size; at += sizeof(NB_AppEvent)) {
+        NB_AppEvent e;
+        memcpy(&e, buf + at, sizeof(e));
+        if (e.magic != NB_EVENT_MAGIC || e.version != NB_EVENT_VERSION || e.check != NB_eventCheck(&e)) continue;
+        char text[NB_EVENT_LABEL + 1];
+        memcpy(text, e.label, NB_EVENT_LABEL);
+        text[NB_EVENT_LABEL] = '\0';
+        valid++;
+        if (e.app == NB_APP_READER) nb_readerEvent(&e, text);
+        else if (e.app == NB_APP_CHESS) nb_chessEvent(&e, text);
+    }
+    return valid;
+}
+
+int NB_settleJournal(const char* path) {
+    static uint8_t buf[NB_EVENTS_MAX * sizeof(NB_AppEvent)];
+    int size = NB_readFile(path, buf, sizeof(buf));
+    if (size < 0) return -1;
+    return nb_settleRecords(buf, size);
+}
+
+///////////////////////////////////////
 // lifecycle
 
 static void nb_newBoot(void) {
@@ -906,6 +1228,11 @@ static void nb_newBoot(void) {
         S.orphan_mono = (uint32_t)o.mono_start_ms;
         NB_endSession(&o, o.elapsed_s, o.wall_end);
     }
+
+    // an app was running at power-off: what it reported. The state that paid
+    // it goes to the card at once and only then is the journal removed, so a
+    // power cut in between replays it against a ledger that already has it.
+    if (NB_settleJournal(NB_SD_EVENTS) >= 0) journal_on_card = 1;
 }
 
 static int arrived = 0;
@@ -934,6 +1261,10 @@ int NB_isAchievement(int type) {
     return type >= NB_MIS_ACH_ANY && type <= NB_MIS_ACH_SYSTEM;
 }
 
+int NB_isApp(int type) {
+    return type >= NB_MIS_READ_ENDING && type <= NB_MIS_CHESS_WIN;
+}
+
 int NB_isPresent(void) {
     return S.present;
 }
@@ -959,6 +1290,7 @@ void NB_init(void) {
     NB_seed((uint32_t)NB_monoMs() ^ nb_now() ^ ((uint32_t)getpid() << 16));
     event_head = event_count = 0;
     leveled = 0;
+    journal_on_card = 0;
     via_mission = 0;
     onboarding = 0;
 
@@ -993,6 +1325,9 @@ void NB_init(void) {
         uint32_t elapsed = now > s.mono_start_ms ? (uint32_t)((now - s.mono_start_ms) / 1000) : 0;
         NB_endSession(&s, elapsed, nb_now());
     }
+    // what NekoReader / NekoChess reported since the last minui, Media or Ports
+    // alike (no session needed): settled, then gone
+    if (NB_settleJournal(NB_TMP_EVENTS) >= 0) unlink(NB_TMP_EVENTS);
     if (event_count) S.present = 1; // it comes out to tell you the news
     arrived = S.present && !was_present;
 
@@ -1008,7 +1343,9 @@ void NB_init(void) {
     // A level up is a milestone: on the card straight away, not only at
     // power-off, so a hard power cut can't take it back. The game is over by
     // now (this is minui starting), so play itself still writes nothing.
-    if (leveled) NB_flushToCard();
+    if (leveled || journal_on_card) NB_flushToCard();
+    if (journal_on_card && access(NB_TMP_DIRTY, F_OK)) unlink(NB_SD_EVENTS); // only once the card has the state
+    journal_on_card = 0;
 }
 
 void NB_quit(void) {
@@ -1035,9 +1372,29 @@ void NB_cancel(int slot) {
     nb_store();
 }
 
+static int nb_hasPak(const char* pak);
+
+/**
+ * @brief A greeting or a fact (half and half), from the general pool plus the chess and
+ *        reading lines of the apps that are installed, each line as likely as any other.
+ */
 const char* NB_greeting(void) {
-    if (nb_range(0, 1)) return T(nb_range(STR_NB_GREET_FIRST, STR_NB_GREET_LAST));
-    return T(nb_range(STR_NB_FACT_FIRST, STR_NB_FACT_LAST));
+    int fact = !nb_range(0, 1), chess = nb_hasPak(NB_PAK_CHESS), reading = nb_hasPak(NB_PAK_READER);
+    int pools[3][2] = {
+        { fact ? STR_NB_FACT_FIRST : STR_NB_GREET_FIRST, fact ? STR_NB_FACT_LAST : STR_NB_GREET_LAST },
+        { fact ? STR_NB_FACT_CHESS_FIRST : STR_NB_GREET_CHESS_FIRST, fact ? STR_NB_FACT_CHESS_LAST : STR_NB_GREET_CHESS_LAST },
+        { fact ? STR_NB_FACT_READ_FIRST : STR_NB_GREET_READ_FIRST, fact ? STR_NB_FACT_READ_LAST : STR_NB_GREET_READ_LAST },
+    };
+    int on[3] = { 1, chess, reading }, total = 0;
+    for (int i = 0; i < 3; i++) total += on[i] ? pools[i][1] - pools[i][0] + 1 : 0;
+    int pick = nb_range(0, total - 1);
+    for (int i = 0; i < 3; i++) {
+        if (!on[i]) continue;
+        int n = pools[i][1] - pools[i][0] + 1;
+        if (pick < n) return T(pools[i][0] + pick);
+        pick -= n;
+    }
+    return T(STR_NB_GREET_FIRST);
 }
 
 const char* NB_wokenGreeting(void) {
@@ -1314,31 +1671,267 @@ static int nb_offerAchievement(const NB_Library* lib, NB_Mission* m) {
     return 1;
 }
 
-int NB_offers(const NB_Library* lib, NB_Mission* out, int max) {
-    int n = 0;
-    NB_Mission m;
-    if (n < max) {
-        if (nb_offerHistory(lib, &m)) out[n++] = m;
-        else if (!nb_hasMission(NB_MIS_PLAY_ANY, NULL, NULL)) {
-            memset(&m, 0, sizeof(m));
-            m.type = NB_MIS_PLAY_ANY;
-            m.target = nb_range(5, 14);
-            m.xp = nb_scaled(m.target * 5);
-            out[n++] = m;
+/**
+ * @brief An app is installed, so reachable from minui's root (Ports and Media
+ *        both show in Kids Mode too).
+ * @param pak The pak, relative to SDCARD_PATH (NB_PAK_*).
+ * @return 1 if it's there, 0 if not.
+ */
+static int nb_hasPak(const char* pak) {
+    char abs[MAX_PATH];
+    nb_abs(pak, abs, sizeof(abs));
+    return !access(abs, F_OK);
+}
+
+/** @brief The fields every app mission shares: its app, for the card and for "Go". */
+static void nb_appMission(NB_Mission* m, int type, const char* pak, const char* app) {
+    memset(m, 0, sizeof(*m));
+    m->type = type;
+    m->target = 1;
+    nb_copy(m->path, pak, sizeof(m->path));
+    nb_copy(m->title, app, sizeof(m->title));
+    nb_copy(m->system, app, sizeof(m->system));
+}
+
+/**
+ * @brief "Find a new ending in <book>": a gamebook NekoReader listed (NB_SD_READER_BOOKS)
+ *        that would pay (not a draft, NB_readerShare()) and whose save hasn't reached all
+ *        its victories, picked at random. The reward follows the book's size, like its endings.
+ */
+static int nb_offerReading(NB_Mission* m) {
+    if (!nb_hasPak(NB_PAK_READER)) return 0;
+    char* text = nb_readAll(NB_SD_READER_BOOKS);
+    int seen = 0;
+    for (char* line = text; line && *line;) {
+        size_t len = strcspn(line, "\n");
+        unsigned long long key;
+        int size, endings, found;
+        char* title = memchr(line, '\t', len);
+        title = title ? memchr(title + 1, '\t', len - (size_t)(title + 1 - line)) : NULL;
+        if (title && sscanf(line, "%llx %d %d %d", &key, &size, &endings, &found) == 4 && found < endings) {
+            int share = NB_readerShare(size);
+            char hash[9];
+            snprintf(hash, sizeof(hash), "%08x", (uint32_t)key);
+            if (share && !nb_hasMission(NB_MIS_READ_ENDING, NULL, hash) && nb_range(0, seen++) == 0) {
+                nb_appMission(m, NB_MIS_READ_ENDING, NB_PAK_READER, NB_NAME_READER);
+                int xp = 90 * share / 1000;
+                m->xp = nb_scaled(xp < 30 ? 30 : xp);
+                nb_copy(m->hash, hash, sizeof(m->hash));
+                size_t n = len - (size_t)(title + 1 - line);
+                snprintf(m->title, sizeof(m->title), "%.*s", (int)n, title + 1);
+            }
         }
+        line += len + (line[len] == '\n');
     }
-    if (n < max && nb_offerSystem(lib, &m)) out[n++] = m;
-    if (n < max && nb_offerRandomGame(lib, &m)) out[n++] = m;
-    if (n < max && lib->system_count) {
+    free(text);
+    return seen > 0;
+}
+
+/**
+ * @brief A NekoChess mission, picked at random: "Solve N new Academy puzzles" while
+ *        enough are left, or "Beat MiaUI at <level> or harder", the level at or just
+ *        above the best one beaten (Beginner until the first win). What's left comes from
+ *        NB_SD_CHESS_LEFT; before NekoChess has written it, plenty is assumed.
+ */
+static int nb_offerChess(NB_Mission* m) {
+    if (!nb_hasPak(NB_PAK_CHESS)) return 0;
+    int left = 100, best = -1;
+    char* text = nb_readAll(NB_SD_CHESS_LEFT);
+    if (text) {
+        char* p = strstr(text, "puzzles_left=");
+        if (p) left = atoi(p + 13);
+        p = strstr(text, "best_win=");
+        if (p) best = atoi(p + 9);
+        free(text);
+    }
+    int puzzles = left >= 2 && !nb_hasMission(NB_MIS_CHESS_PUZZLES, NULL, NULL);
+    int win = !nb_hasMission(NB_MIS_CHESS_WIN, NULL, NULL);
+    if (!puzzles && !win) return 0;
+    if (puzzles && (!win || nb_range(0, 1))) {
+        nb_appMission(m, NB_MIS_CHESS_PUZZLES, NB_PAK_CHESS, NB_NAME_CHESS);
+        m->target = nb_range(2, left < 5 ? left : 5);
+        m->xp = nb_scaled(25 * m->target);
+        return 1;
+    }
+    // never won: Beginner, a first win anyone can get. Then the best level beaten,
+    // or the one above it (Amateur at least, Master at most)
+    int lo = best < 0 ? 0 : best < 1 ? 1 : best > NB_CH_LEVELS - 1 ? NB_CH_LEVELS - 1 : best;
+    int hi = best < 0 ? 0 : best + 1 < lo ? lo : best + 1 > NB_CH_LEVELS - 1 ? NB_CH_LEVELS - 1 : best + 1;
+    nb_appMission(m, NB_MIS_CHESS_WIN, NB_PAK_CHESS, NB_NAME_CHESS);
+    m->flavor = (uint8_t)nb_range(lo, hi);
+    m->xp = nb_scaled(60 + 20 * m->flavor);
+    return 1;
+}
+
+/** @brief The offer families: each draw takes a family first, then one of its offers. */
+enum {
+    NB_FAM_HISTORY, // a game NekoBit has seen played, or "play anything"
+    NB_FAM_SYSTEM,  // a system folder
+    NB_FAM_RANDOM,  // a game at random or a surprise: one of the two, never both
+    NB_FAM_ACH,     // RetroAchievements
+    NB_FAM_APP,     // NekoChess, NekoReader: often none, one, rarely both (NB_APP_CHANCE, NB_APP_SECOND)
+    NB_FAM_COUNT
+};
+#define NB_FAM_CAP  2  // offers one family may take of the NB_MAX_OFFERS
+#define NB_APP_CHANCE 60 // % of offer screens the apps enter at all: about half end up showing one
+#define NB_APP_SECOND 25 // % of those that may show both apps: about 1 screen in 20
+#define NB_POOL_MAX 10 // HISTORY 2, SYSTEM 3, RANDOM 1, ACH 1, APP 2, with room
+
+/** @brief One offer in the pool, with its family. */
+typedef struct NB_Candidate {
+    NB_Mission m;
+    int family;
+} NB_Candidate;
+
+// the offers shown last, so that X ("new offers") really brings new ones
+static NB_Mission last_offers[NB_MAX_OFFERS];
+static int last_count = 0;
+
+/**
+ * @brief Two offers are the same one: same kind for the same game, system, set or book.
+ *        The target and the XP don't count, they're drawn at random each time.
+ * @param a An offer.
+ * @param b Another.
+ * @return 1 if they are the same offer.
+ */
+static int nb_sameOffer(const NB_Mission* a, const NB_Mission* b) {
+    return a->type == b->type && a->flavor == b->flavor && !strcmp(a->path, b->path) && !strcmp(a->hash, b->hash) &&
+           !strcmp(a->tag, b->tag);
+}
+
+/**
+ * @brief The offer was on screen last time NB_offers() ran.
+ * @param m The offer.
+ * @return 1 if it was.
+ */
+static int nb_wasShown(const NB_Mission* m) {
+    for (int k = 0; k < last_count; k++)
+        if (nb_sameOffer(m, &last_offers[k])) return 1;
+    return 0;
+}
+
+/**
+ * @brief Adds an offer to the pool, unless the pool already has it.
+ * @param pool The pool.
+ * @param count Its size, moved on by one when the offer goes in.
+ * @param m The offer.
+ * @param family Its NB_FAM_*.
+ */
+static void nb_poolAdd(NB_Candidate* pool, int* count, const NB_Mission* m, int family) {
+    if (*count >= NB_POOL_MAX) return;
+    for (int i = 0; i < *count; i++)
+        if (nb_sameOffer(&pool[i].m, m)) return;
+    pool[*count].m = *m;
+    pool[(*count)++].family = family;
+}
+
+/**
+ * @brief Takes offers out of the pool into `out` until it holds `max`: a family at
+ *        random among those with something left under its cap, then one of its
+ *        offers at random. Every family has the same chance, however many offers it has.
+ * @param pool The pool; taken offers are removed from it.
+ * @param count Its size.
+ * @param fresh 1: only offers not shown last time (last_offers). 0: any.
+ * @param out The offers so far.
+ * @param n How many there are, moved on as offers go in.
+ * @param max How many are wanted.
+ * @param taken Offers taken per family so far, moved on too.
+ * @param caps The most offers each family may take.
+ */
+static void nb_draw(NB_Candidate* pool, int* count, int fresh, NB_Candidate* out, int* n, int max, int* taken,
+                    const int* caps) {
+    while (*n < max) {
+        int open[NB_FAM_COUNT], families = 0;
+        for (int f = 0; f < NB_FAM_COUNT; f++) {
+            if (taken[f] >= caps[f]) continue;
+            for (int i = 0; i < *count; i++) {
+                if (pool[i].family == f && !(fresh && nb_wasShown(&pool[i].m))) {
+                    open[families++] = f;
+                    break;
+                }
+            }
+        }
+        if (!families) return;
+        int f = open[nb_range(0, families - 1)];
+        int picks[NB_POOL_MAX], options = 0;
+        for (int i = 0; i < *count; i++)
+            if (pool[i].family == f && !(fresh && nb_wasShown(&pool[i].m))) picks[options++] = i;
+        int i = picks[nb_range(0, options - 1)];
+        out[(*n)++] = pool[i];
+        taken[f]++;
+        pool[i] = pool[--*count];
+    }
+}
+
+/**
+ * @brief Up to `max` (at most NB_MAX_OFFERS) new missions to choose from, all on one screen.
+ *        A pool of what every kind has to offer is drawn family by family (nb_draw), the
+ *        offers shown last time left for last, then topped up with systems and games.
+ * @param lib The systems in the library.
+ * @param out The offers, by family: games, systems, at random, achievements, apps.
+ * @param max How many are wanted.
+ * @return How many there are: NB_MAX_OFFERS unless the library and the apps run short.
+ */
+int NB_offers(const NB_Library* lib, NB_Mission* out, int max) {
+    NB_Candidate pool[NB_POOL_MAX];
+    int count = 0;
+    NB_Mission m;
+    if (max > NB_MAX_OFFERS) max = NB_MAX_OFFERS;
+
+    // the pool: whatever each kind has to offer today
+    if (nb_offerHistory(lib, &m)) nb_poolAdd(pool, &count, &m, NB_FAM_HISTORY);
+    if (!nb_hasMission(NB_MIS_PLAY_ANY, NULL, NULL)) {
+        memset(&m, 0, sizeof(m));
+        m.type = NB_MIS_PLAY_ANY;
+        m.target = nb_range(5, 14);
+        m.xp = nb_scaled(m.target * 5);
+        nb_poolAdd(pool, &count, &m, NB_FAM_HISTORY);
+    }
+    for (int k = 0, systems = 0; k < 8 && systems < 3; k++) { // up to three different systems
+        int before = count;
+        if (nb_offerSystem(lib, &m)) nb_poolAdd(pool, &count, &m, NB_FAM_SYSTEM);
+        systems += count > before;
+    }
+    if (lib->system_count && nb_range(0, 1)) {
         memset(&m, 0, sizeof(m));
         m.type = NB_MIS_PLAY_SURPRISE;
         m.flavor = NB_FLAVOR_SURPRISE;
         m.target = nb_range(10, 24);
         m.xp = nb_scaled(m.target * 8);
-        out[n++] = m;
+        nb_poolAdd(pool, &count, &m, NB_FAM_RANDOM);
     }
-    if (n < max && nb_offerAchievement(lib, &m)) out[n++] = m;
-    return n;
+    else if (nb_offerRandomGame(lib, &m)) nb_poolAdd(pool, &count, &m, NB_FAM_RANDOM);
+    if (nb_offerAchievement(lib, &m)) nb_poolAdd(pool, &count, &m, NB_FAM_ACH);
+    if (nb_range(0, 99) < NB_APP_CHANCE) { // not every screen has an app: few books at first
+        if (nb_offerChess(&m)) nb_poolAdd(pool, &count, &m, NB_FAM_APP);
+        if (nb_offerReading(&m)) nb_poolAdd(pool, &count, &m, NB_FAM_APP);
+    }
+
+    // the draw: what wasn't on screen last time first, then anything to make up the number
+    NB_Candidate picked[NB_MAX_OFFERS];
+    int n = 0, taken[NB_FAM_COUNT] = {0};
+    // two at most from a family; one "at random"; one app, now and then both
+    int caps[NB_FAM_COUNT] = {NB_FAM_CAP, NB_FAM_CAP, 1, NB_FAM_CAP, nb_range(0, 99) < NB_APP_SECOND ? 2 : 1};
+    nb_draw(pool, &count, 1, picked, &n, max, taken, caps);
+    nb_draw(pool, &count, 0, picked, &n, max, taken, caps);
+
+    // still short (a small library): more systems, then games, never one already there
+    for (int tries = 0; n < max && tries < 16; tries++) {
+        int ok = tries < 8 ? nb_offerSystem(lib, &m) : nb_offerRandomGame(lib, &m);
+        for (int i = 0; ok && i < n; i++) ok = !nb_sameOffer(&picked[i].m, &m);
+        if (!ok) continue;
+        picked[n].m = m;
+        picked[n++].family = m.type == NB_MIS_PLAY_SYSTEM ? NB_FAM_SYSTEM : NB_FAM_RANDOM;
+    }
+
+    // a fixed order on screen, by family: games, systems, at random, achievements, apps
+    int out_n = 0;
+    for (int f = 0; f < NB_FAM_COUNT; f++)
+        for (int i = 0; i < n; i++)
+            if (picked[i].family == f) out[out_n++] = picked[i].m;
+    memcpy(last_offers, out, sizeof(*out) * (size_t)out_n);
+    last_count = out_n;
+    return out_n;
 }
 
 int NB_accept(const NB_Mission* offer, const NB_Library* lib) {
@@ -1388,6 +1981,18 @@ int NB_target(const NB_Mission* m, NB_Target* t) {
         if (!m->path[0]) return 0;
         nb_abs(m->path, t->system, sizeof(t->system));
         return 1;
+    case NB_MIS_READ_ENDING:
+    case NB_MIS_CHESS_PUZZLES:
+    case NB_MIS_CHESS_WIN: { // the app's pak, in its root folder (Ports, Media/Apps)
+        // where the app is now, not the path the mission kept (NekoReader moved from Tools)
+        const char* pak = m->type == NB_MIS_READ_ENDING ? NB_PAK_READER : NB_PAK_CHESS;
+        const char* slash = strrchr(pak, '/');
+        char folder[NB_PATH_LEN];
+        snprintf(folder, sizeof(folder), "%.*s", (int)(slash - pak), pak);
+        nb_abs(folder, t->system, sizeof(t->system));
+        nb_abs(pak, t->select, sizeof(t->select));
+        return 1;
+    }
     }
     return 0;
 }

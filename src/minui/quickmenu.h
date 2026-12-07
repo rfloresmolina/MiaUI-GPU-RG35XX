@@ -2,7 +2,7 @@
 #define __QUICKMENU_H__
 
 // The Quick Menu MENU opens on the main menu: a row of round icons (Settings,
-// Achievements, Network, Clock, Collections, SD Tool, About) with the time above them, and
+// Achievements, Network, Tools, Collections, About) with the time above them, and
 // the pages behind them. GFX_* only, like nekobit_ui.
 
 #include "api.h"
@@ -11,6 +11,7 @@ enum {
     QM_NONE,
     QM_CLOSED, // the menu closed
     QM_COLLECTIONS, // ...and minui should open the Collections manager (CM_openManager)
+    QM_TOOLS, // ...and minui should open Tools (not in the main list)
 };
 
 // After GFX_init. Works out the USB mode if this boot hasn't yet (adbd started
@@ -19,6 +20,7 @@ void QM_init(void);
 
 int QM_isOpen(void);
 void QM_open(void);
+void QM_openTools(void); // QM_open() with the Tools icon selected: B in Tools comes back here
 int QM_input(int* action); // after PAD_poll, while open: 1 = redraw
 void QM_draw(SDL_Surface* screen, int show_setting); // while open, instead of the list
 

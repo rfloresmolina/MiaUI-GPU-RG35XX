@@ -34,6 +34,11 @@ enum {
     NB_MIS_ACH_ANY,       // `target` unlocks anywhere
     NB_MIS_ACH_GAME,      // `target` unlocks in one RA set (hash)
     NB_MIS_ACH_SYSTEM,    // an unlock on one system (tag)
+    // native apps (P3): progress comes only from journal records minui pays
+    // (or, for a win, validates); `path` is the app's pak, for "Go"
+    NB_MIS_READ_ENDING,   // a new ending in one gamebook: hash = its key's low 32 bits (%08x), title = the book
+    NB_MIS_CHESS_PUZZLES, // `target` Academy puzzles solved for the first time
+    NB_MIS_CHESS_WIN,     // a win vs MiaUI at level `flavor` (NB_CH_LEVELS) or harder
 };
 
 enum { // wording and reward variants
@@ -53,7 +58,15 @@ enum { // wording and reward variants
 #define NB_MAX_MISSIONS 5
 #define NB_MAX_HISTORY  32
 #define NB_MAX_GAMES    32
-#define NB_MAX_OFFERS   5
+#define NB_MAX_OFFERS   5 // the rows the offers screen shows (NBUI_ROWS): never a scroll
+
+// The native apps, relative to SDCARD_PATH: an app mission is offered only when its pak is there
+#define NB_PAK_READER "/Media/Apps/NekoReader.pak" // minui's "Media" row opens Media/Apps
+#define NB_PAK_CHESS  "/Ports/NekoChess.pak"
+// Their names on mission cards (a mission the save kept under an older name shows
+// these too, see NB_systemName)
+#define NB_NAME_READER "NekoReader"
+#define NB_NAME_CHESS  "NekoChess"
 #define NB_PAID_BITS    (8 * 8192) // the paid ledger: 8 KB, for life
 
 typedef struct NB_Mission {
@@ -134,11 +147,13 @@ enum {
     NB_EV_MILESTONE, // a = percent, b = xp, text = game
     NB_EV_MASTERY,   // b = xp, text = game
     NB_EV_TEXT,      // a = string id
+    NB_EV_APP,       // a native app's milestone: printf(T(s), text, a, b)
 };
 
 typedef struct NB_Event {
     int kind;
     int a, b;
+    int s; // NB_EV_APP: the string id
     char text[NB_TITLE_LEN];
 } NB_Event;
 
@@ -198,6 +213,7 @@ uint32_t NB_xpToNext(uint32_t level); // XP from `level` to the next one, no cap
 int NB_levelScale(uint32_t level);    // reward multiplier at `level`, in %
 #define NB_MISSION_XP 80 // a standard play mission at level 1: the offers' average
 int NB_masteryXp(uint32_t level, uint32_t mastered, uint32_t xp_to_next);
+int NB_readerShare(int32_t size); // a gamebook's share of ending / mastery XP by its NB_RD_SIZE(), 0..1000 (0: a draft)
 
 // XP the player hasn't seen go up yet: where it was when they last looked
 // (1 and its level/xp), 0 if they're up to date. NB_xpShown(): they have now.
@@ -211,7 +227,9 @@ void NB_cancel(int slot);
 void NB_reset(void);
 void NB_describe(const NB_Mission* m, char* out, size_t size); // the full sentence
 void NB_label(const NB_Mission* m, char* out, size_t size);    // short, for a list row: just the target
+const char* NB_systemName(const NB_Mission* m);                 // the card's system line: an app mission names the app as it is called now
 int NB_isAchievement(int type); // an NB_MIS_ACH_*: its row gets the trophy
+int NB_isApp(int type);         // an app mission (NB_MIS_READ_ENDING..NB_MIS_CHESS_WIN): "Go" opens its pak
 int NB_target(const NB_Mission* m, NB_Target* out);
 void NB_formatTime(uint32_t secs, char* out, size_t size);
 const char* NB_greeting(void); // a random greeting or gaming fact
@@ -222,6 +240,7 @@ int NB_xpForUnlock(int points, int rarity_x100, int before, int total);
 int NB_milestonesCrossed(int before, int after, int total); // bit 0 = 25% .. bit 3 = 100%
 int NB_paidOnce(uint64_t key); // 1 if `key` was paid for already; marks it paid either way
 void NB_endSession(const NB_Session* s, uint32_t elapsed_s, uint32_t wall_end);
+int NB_settleJournal(const char* path); // records settled (paid or not), -1 = no journal
 uint32_t NB_buildEpoch(void);
 void NB_seed(uint32_t seed);
 

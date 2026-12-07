@@ -1,1 +1,0 @@
-obj-m := apmlat.o

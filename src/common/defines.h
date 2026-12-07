@@ -11,6 +11,8 @@
 #define MAX_PATH 512
 
 #define ROMS_PATH SDCARD_PATH "/Roms"
+#define TOOLS_PATH SDCARD_PATH "/Tools" // opened from the Quick Menu, not the main list
+#define MEDIA_APPS_PATH SDCARD_PATH "/Media/Apps" // the main list's "Media": content apps, kids included
 #define ROOT_SYSTEM_PATH SDCARD_SYS
 #define SYSTEM_PATH SDCARD_SYS
 #define RES_PATH SDCARD_SYS "/res"

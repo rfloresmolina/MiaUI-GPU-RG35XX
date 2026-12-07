@@ -22,3 +22,29 @@ tools
 src/minui/tests/
 *.patch
 *busybox-*
+# ---------------------------------------------------------------------------
+# Scratch files and test output
+# ---------------------------------------------------------------------------
+__pycache__/
+
+# Out-of-tree kernel module build products (sources stay visible)
+*.ko
+*.mod.o
+.*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+
+# Device images and raw dumps
+*.bin
+*.img
+*.raw
+
+# fifostress: local experiments only, never versioned
+/src/fifostress/
+
+# kernel-rg35xx: build output; tools/ holds mkuimage.py, which build.sh needs
+!/src/kernel-rg35xx/tools/
+/src/kernel-rg35xx/uImage-*
+/src/kernel-rg35xx/modules-test*/
+/src/kernel-rg35xx/installed-modules/

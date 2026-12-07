@@ -20,6 +20,7 @@ This is a heavily optimized, highly opinionated OS designed to maximize performa
 - [🔌 USB Host: Pads, Sticks, MIDI, Ethernet & WiFi](#-usb-host-pads-sticks-midi-ethernet--wifi)
 - [🧠 Smart Memory Management (On-Demand SWAP)](#-smart-memory-management-on-demand-swap)
 - [🧰 Built-in Helper Apps](#-built-in-helper-apps)
+- [💾 After Flashing the SD Card](#-after-flashing-the-sd-card)
 - [🤝 Contributing & Feedback](#contributing--feedback)
 - [❓ Frequently Asked Questions](#-frequently-asked-questions-faq)
  
@@ -168,6 +169,20 @@ To make life easier, 4 standalone utilities are included:
  * Audio Player: Listen to your music with a dedicated battery-saving feature: you can turn the screen completely off while audio continues to play.
 
 <img width="320" alt="MiniVideo Player" src="https://github.com/user-attachments/assets/959a16fe-b8fc-436b-8352-8f4f7532d958" /> <img width="320" alt="MiniMusic Player" src="https://github.com/user-attachments/assets/a2f0b022-8ad9-4113-a5b1-2618d16a225a" />
+
+## 💾 After Flashing the SD Card
+
+### Expand your SD card to its full size
+A newly flashed card uses only the image's size, and the rest of the card sits empty. The SD Tool grows the ROMs partition so your games can use the whole card.
+
+1. Press **MENU** to open the **Quick Menu**, then go to **Tools**.
+2. Open the **System** folder and start **SD Tool**.
+3. Choose **Expand SD1 Roms Partition** and press **A**.
+   *If you don't see this option, your card is already at full size.*
+4. The screen shows the **current size** and the **final size**. Press **A** to confirm, or **B** to cancel.
+5. Wait for "Processing...", then press **A** when the console asks. It restarts.
+6. On the next boot, the console is ready to play!
+7. Done! To check, open **SD Tool** again. The expand option is gone.
 
 ## Contributing & Feedback
 This project is a personal hobby and a labor of love for a handheld I truly enjoy. 
