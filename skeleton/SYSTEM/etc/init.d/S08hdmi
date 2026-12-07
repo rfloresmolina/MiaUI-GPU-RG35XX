@@ -5,6 +5,11 @@
 
 case "$1" in
     start)
+        # switched off in Quick Menu -> Settings
+        if [ -f /userdata/Profile/hdmi-off ]; then
+            echo "hdmid: off (/userdata/Profile/hdmi-off)"
+            exit 0
+        fi
         /usr/bin/hdmid.sh &
     ;;
     stop)

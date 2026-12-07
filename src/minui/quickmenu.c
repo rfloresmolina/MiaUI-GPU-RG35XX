@@ -36,6 +36,12 @@
 #define QM_WIFI_SCAN "/tmp/wifi-scan" // usbhostd.sh wifi-scan: wpa_cli's scan_results
 #define QM_WIFI_MAX 32 // networks listed, strongest first
 #define QM_WIFI_SCAN_TIMEOUT 20 // s: a scan takes about 5
+// the fork's services, each with a switch in Settings: a file in the profile
+// turns it off (its init script then doesn't start it at boot either)
+#define QM_USBHOST_INIT "/etc/init.d/S09usbhost"
+#define QM_USBHOST_OFF USERDATA_PATH "/usbhost-off"
+#define QM_HDMI_INIT "/etc/init.d/S08hdmi"
+#define QM_HDMI_OFF USERDATA_PATH "/hdmi-off" // also read by msettings' GetHDMI
 #define QM_24HOUR_PATH USERDATA_PATH "/show_24hour" // shared with the Clock tool
 #define QM_DATE_PATH USERDATA_PATH "/clock_date" // "1" day and month, "2" full date; none: time only
 
@@ -64,7 +70,7 @@ enum { SCR_ROW, SCR_SETTINGS, SCR_ACHIEVEMENTS, SCR_NETWORK, SCR_CLOCK, SCR_ABOU
        SCR_WIFI_SCAN, SCR_WIFI_LIST, SCR_WIFI_KB, SCR_COUNT };
 
 // the rows of the option pages
-enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME, SET_RESET_NB, SET_COUNT };
+enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME, SET_USBHOST, SET_HDMI, SET_RESET_NB, SET_COUNT };
 enum { RA_ENABLED, RA_SOUND, RA_NOTIFY, RA_COUNT };
 enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF, NET_WIFI, NET_EJECT, NET_COUNT }; // NET_WIFI: only with a WiFi dongle; NET_EJECT: only with a stick mounted
 static const struct {
@@ -287,7 +293,8 @@ static int qm_readDrive(void) {
     snprintf(was, sizeof(was), "%s|%s|%d|%d|%s", qm.drive, qm.eth, qm.eth_wifi, qm.wifi.present, qm.wifi.conf);
     qm.drive[0] = qm.eth[0] = qm.wifi.conf[0] = '\0';
     qm.eth_wifi = qm.wifi.present = 0;
-    FILE* f = fopen(QM_USBHOST_STATE, "r");
+    // switched off: its last state file may still be there
+    FILE* f = exists(QM_USBHOST_OFF) ? NULL : fopen(QM_USBHOST_STATE, "r");
     if (f) {
         char line[256], part[32], ip[INET_ADDRSTRLEN] = "", netif[32] = "";
         while (fgets(line, sizeof(line), f)) {
@@ -648,8 +655,13 @@ static int qm_rows(int screen, int* rows) {
     int n = 0;
     switch (screen) {
     case SCR_SETTINGS:
-        for (int i = 0; i < SET_COUNT; i++)
-            if (!(qm.kids && i == SET_RESET_NB)) rows[n++] = i;
+        for (int i = 0; i < SET_COUNT; i++) {
+            // system options: not in Kids Mode; a service's switch only if it is installed
+            if (qm.kids && (i == SET_RESET_NB || i == SET_USBHOST || i == SET_HDMI)) continue;
+            if (i == SET_USBHOST && !exists(QM_USBHOST_INIT)) continue;
+            if (i == SET_HDMI && !exists(QM_HDMI_INIT)) continue;
+            rows[n++] = i;
+        }
         break;
     case SCR_ACHIEVEMENTS:
         for (int i = 0; i < RA_COUNT; i++) rows[n++] = i;
@@ -665,7 +677,7 @@ static int qm_rows(int screen, int* rows) {
 static int qm_rowLabel(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS: {
-        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_SLEEP_POWER, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_QM_SET_TIME, STR_NB_MENU_RESET};
+        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_SLEEP_POWER, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_QM_SET_TIME, STR_QM_USBHOST, STR_QM_HDMI, STR_NB_MENU_RESET};
         return ids[row];
     }
     case SCR_ACHIEVEMENTS: {
@@ -679,7 +691,7 @@ static int qm_rowLabel(int screen, int row) {
 static int qm_rowDesc(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS: {
-        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_SLEEP_POWER, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_SET_TIME, STR_QM_DESC_RESET_NB};
+        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_SLEEP_POWER, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_SET_TIME, STR_QM_DESC_USBHOST, STR_QM_DESC_HDMI, STR_QM_DESC_RESET_NB};
         return ids[row];
     }
     case SCR_ACHIEVEMENTS: {
@@ -700,6 +712,8 @@ static int qm_valueCount(int screen, int row) {
         case SET_SLEEP: return AUTO_SLEEP_COUNT;
         case SET_CLOCK_DATE: return DATE_COUNT;
         case SET_KIDS: return 2;
+        case SET_USBHOST: return 2;
+        case SET_HDMI: return 2;
         }
         return 0; // Change Time / Date and Reset NekoBit only do something
     case SCR_ACHIEVEMENTS: return row == RA_NOTIFY ? NOTIFY_COUNT : 2;
@@ -716,6 +730,8 @@ static int qm_valueIndex(int screen, int row) {
         case SET_SLEEP: return qm_min(qm_max(GetAutoSleep(), 0), AUTO_SLEEP_COUNT - 1);
         case SET_CLOCK_DATE: return qm.clock_date;
         case SET_KIDS: return qm.kids;
+        case SET_USBHOST: return !exists(QM_USBHOST_OFF);
+        case SET_HDMI: return !exists(QM_HDMI_OFF);
         }
         return 0;
     case SCR_ACHIEVEMENTS:
@@ -746,7 +762,9 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
             break;
         }
         case SET_CLOCK_DATE: snprintf(out, size, "%s", T(date_labels[i])); break;
-        case SET_KIDS: snprintf(out, size, "%s", T(i ? STR_QM_ON : STR_QM_OFF)); break;
+        case SET_KIDS:
+        case SET_USBHOST:
+        case SET_HDMI: snprintf(out, size, "%s", T(i ? STR_QM_ON : STR_QM_OFF)); break;
         }
         break;
     case SCR_ACHIEVEMENTS:
@@ -765,6 +783,33 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
 
 static int qm_wrap(int value, int count) {
     return (value % count + count) % count;
+}
+
+// A service of the fork on or off, at once and for later boots: the file
+// that keeps it off, then its init script (stop takes it all down: usbhostd
+// unmounts the sticks and drops the network; hdmid puts the LCD and the
+// speaker back). The script is waited for; the daemon it starts goes on in
+// its own session.
+static void qm_setService(const char* init, const char* off_path, int on) {
+    if (on) unlink(off_path);
+    else putFile((char*)off_path, "");
+    LOG_info("Quick Menu: %s %s\n", init, on ? "start" : "stop");
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execl("/bin/sh", "sh", init, on ? "start" : "stop", (char*)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    sync();
+    qm_readDrive();
 }
 
 // LEFT/RIGHT (and A on a row with values): dir -1 or 1
@@ -791,6 +836,12 @@ static void qm_change(int screen, int row, int dir) {
         case SET_KIDS:
             // on, with a word on how to get out; off only with the combo (A)
             if (!qm.kids) qm_dialog(SCR_CONFIRM, CONFIRM_KIDS);
+            break;
+        case SET_USBHOST:
+            qm_setService(QM_USBHOST_INIT, QM_USBHOST_OFF, exists(QM_USBHOST_OFF));
+            break;
+        case SET_HDMI:
+            qm_setService(QM_HDMI_INIT, QM_HDMI_OFF, exists(QM_HDMI_OFF));
             break;
         }
         break;

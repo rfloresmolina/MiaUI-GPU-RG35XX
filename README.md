@@ -130,6 +130,7 @@ With the USB port in **Charge Only** mode, it is a USB host. Plug devices in wit
   - Bluetooth is not supported.
   - The pad drivers (`hid`, `usbhid`, `hid-generic`, `xpad`, `joydev`) are kernel modules: they are loaded when the first pad is plugged in, from `/lib/modules` or `/userdata/Profile/modules`.
   - Extra mappings: a `gamecontrollerdb.txt` in `/userdata` or at the root of the SD card.
+- **On/off:** *Quick Menu → Settings → USB host* turns all of this off (and *HDMI output* the HDMI mirror and sound), at once and across reboots.
 - **USB sticks:** mounted at `/tmp/usb/sdXN` (FAT, exFAT if the kernel has it, NTFS read-only). *Quick Menu → Network → Eject USB drive* unmounts them safely.
 - **MIDI / USB audio:** `snd-usb-audio` is loaded, if its modules are on the console.
 - **USB Ethernet:** DHCP by default. A static address goes in `/userdata/Profile/ethernet.conf`:

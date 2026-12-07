@@ -5,6 +5,11 @@
 
 case "$1" in
     start)
+        # switched off in Quick Menu -> Settings
+        if [ -f /userdata/Profile/usbhost-off ]; then
+            echo "usbhostd: off (/userdata/Profile/usbhost-off)"
+            exit 0
+        fi
         /usr/sbin/usbhostd.sh &
     ;;
     stop)

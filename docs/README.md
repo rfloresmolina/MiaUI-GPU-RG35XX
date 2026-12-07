@@ -15,6 +15,8 @@ Este repositorio es un fork de [miaui-cfw/MiaUI-GPU-RG35XX](https://github.com/m
 | **USB Diag** | Informe de diagnóstico del puerto USB (`/userdata/usb-diag.txt`) | `Tools/USB Diag.pak` |
 | **Parche del cargador** | Umbral 4300 → 3800 mV (kernel compilado) | `src/kernel-rg35xx/patches/0027-*` |
 
+**Elegir qué usar:** en **Quick Menu → Ajustes**, *Modo host USB* y *Salida HDMI* encienden o apagan cada función al instante, y la elección se mantiene al reiniciar (archivos `usbhost-off` / `hdmi-off` en `/userdata/Profile`). Apagado, su servicio no corre y sus opciones desaparecen del menú.
+
 **Estado:** compila y pasa las pruebas automáticas, pero **todavía no se ha probado en la consola**.
 
 ## Guías

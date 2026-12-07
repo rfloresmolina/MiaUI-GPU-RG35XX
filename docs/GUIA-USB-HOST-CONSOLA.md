@@ -300,6 +300,16 @@ El teclado de Colecciones ahora es compartido (`keyboard.c`). Crea una colecció
 - que B borra y, con el texto vacío, vuelve atrás;
 - que START la crea.
 
+### 5.10 Interruptores: apagar USB host o HDMI
+En **Quick Menu → Ajustes** hay dos filas nuevas, **Modo host USB** y **Salida HDMI** (cada una aparece solo si su servicio está instalado, y no en el Modo niños):
+1. Apaga **Modo host USB** con un pendrive montado: debe expulsarse solo, y desaparecen "Red WiFi" y "Expulsar USB" de la página Red. Conecta un pendrive: no pasa nada (`/tmp/usbhostd.log` no crece).
+2. Reinicia: sigue apagado (`/etc/init.d/S09usbhost start` dice `usbhostd: off`).
+3. Enciéndelo: vuelve a funcionar al instante, sin reiniciar.
+4. Con el cable HDMI puesto, apaga **Salida HDMI**: la TV se apaga y el sonido vuelve a la consola. En un juego, el sonido debe salir por la consola aunque el cable siga puesto.
+5. Enciéndelo: la TV vuelve.
+
+Si algo falla en las pruebas (por ejemplo HDMI con la v3), apaga esa función desde aquí y sigue probando lo demás. Se guarda como un archivo en la SD: `/userdata/Profile/usbhost-off` o `/userdata/Profile/hdmi-off`. Borrarlo desde el PC también la vuelve a encender.
+
 ---
 
 ## 6. Compilar los módulos del kernel (si la imagen no los trae)
