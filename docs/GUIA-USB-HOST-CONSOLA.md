@@ -30,6 +30,16 @@ Por eso el ciclo es: copiar por ADB → pasar a "Sólo carga" → conectar el OT
 
 ---
 
+## 0b. Base: la consola con MiaUI v3.0.0
+
+La rama ya incluye **MiaUI v3.0.0** (miaui-cfw, 6 de diciembre de 2026) y la rama `hdmi`. Los binarios que compiles esperan la v3 en la consola: sus imágenes (`assets@2x.png`), y la profundidad de pantalla de 16 bits de los emuladores (`fbdepth`).
+
+1. Si la consola tiene 2.x: actualízala **primero con el update oficial de la v3** (`MiaUI-Update_v2.x.x-v3.0.0.zip`, desde la página de releases de miaui-cfw). Copia su `Updater.pak` a `Tools` y lánzalo. No toca partidas, ROMs ni BIOS.
+2. **Si ya tenías instalado `HDMI Update.pak`:** antes de actualizar a la v3, corre **HDMI Restore.pak**. El respaldo de HDMI guarda el `minarch.elf` original de la primera instalación (el de la 2.x). Si restauras ese respaldo después de pasar a la v3, quedaría un minarch viejo sobre la v3.
+3. Comprueba que arranca bien con la v3 antes de seguir.
+
+---
+
 ## 1. Traer la rama
 
 ```bash
@@ -37,7 +47,7 @@ git fetch origin claude/optimistic-keller-gccpvo
 git checkout claude/optimistic-keller-gccpvo
 ```
 
-(o fusionarla en tu rama `hdmi`).
+(ya trae la v3 y la rama `hdmi` fusionadas).
 
 Archivos que cambian en la consola:
 
@@ -50,6 +60,9 @@ Archivos que cambian en la consola:
 | `skeleton/SYSTEM/usr/sbin/wpa_supplicant`, `wpa_cli` | `/usr/sbin/` |
 | `skeleton/SYSTEM/etc/init.d/S09usbhost` | `/etc/init.d/S09usbhost` |
 | `skeleton/ROMS/Tools/USB Diag.pak/` | carpeta `Tools` de la SD (junto a `Updater.pak`) |
+| `src/libmsettings` → `libmsettings.so` (HDMI) | `/lib/libmsettings.so` |
+| `skeleton/SYSTEM/usr/bin/hdmid.sh` (HDMI) | `/usr/bin/hdmid.sh` |
+| `skeleton/SYSTEM/etc/init.d/S08hdmi` (HDMI) | `/etc/init.d/S08hdmi` |
 
 ---
 
@@ -130,6 +143,28 @@ Comprueba que corre. Con el puerto en ADB debe estar quieto, sin tocar nada:
 ```bash
 adb shell "ps | grep usbhostd; cat /tmp/usbhostd.log"
 ```
+
+**HDMI:** copia también lo de la rama `hdmi`, con el sistema todavía en `rw` (antes del `remount,ro`):
+
+```bash
+adb push src/libmsettings/libmsettings.so /lib/libmsettings.so
+```
+
+```bash
+adb push skeleton/SYSTEM/usr/bin/hdmid.sh /usr/bin/hdmid.sh
+```
+
+```bash
+adb push skeleton/SYSTEM/etc/init.d/S08hdmi /etc/init.d/S08hdmi
+```
+
+```bash
+adb shell "chmod +x /usr/bin/hdmid.sh /etc/init.d/S08hdmi; /etc/init.d/S08hdmi restart"
+```
+
+O bien, en el PC, `src/hdmi-update/makepak.sh` (después de compilar minarch y libmsettings) arma `HDMI Update.pak` con el `minarch.elf` de esta rama, que ya trae USB y v3.
+
+**Prueba HDMI con la v3:** la v3 pone la pantalla en 16 bits dentro de los juegos (antes 32). Comprueba que el espejo a la TV siga bien **dentro de un juego**, no solo en el menú, y que al salir del juego la TV no quede negra ni con colores raros. Si falla, prueba lanzar ese juego con `MIAUI_FB_DEPTH=32` para ver si es eso, y pásame `/tmp/hdmid.log`.
 
 > Ojo: al reiniciar, el puerto arranca en **Sólo carga** (host), sin ADB. Para volver a usar ADB, actívalo de nuevo en el Quick Menu.
 
