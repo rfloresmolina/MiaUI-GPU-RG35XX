@@ -10,6 +10,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <sound/asound.h>
 
 #include <errno.h>
 #include <stdbool.h>
@@ -1033,6 +1037,11 @@ static struct SND_Context {
     int starved;        // set by the callback when it ran out; read under the audio lock
     double target;      // ring fill the video clock steers toward, 0..1
     double last_fill;   // fill at the previous batch, 0..1
+
+    int device_open;            // SDL_OpenAudio succeeded; see SND_checkDevice
+    dev_t conf_dev;             // identity of /etc/asound.conf when the device was opened
+    ino_t conf_ino;
+    uint32_t next_check;        // SDL_GetTicks of the next SND_checkDevice look
 } snd = {0};
 
 /**
@@ -1382,6 +1391,7 @@ static void SND_updateClock(void) {
 // the ring then has to drain in real time. That is a 0.2fps emulator.
 size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_sound_write / plat_sound_write_resample
     if (snd.frame_count==0) return 0;
+    if (!snd.device_open) return frame_count; // no device to pace us: drop it, SND_checkDevice retries
     
     SDL_LockAudio();
     SND_updateClock();
@@ -1433,7 +1443,15 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
         // a short count instead: the core keeps the rest, and the worst case
         // is dropped audio rather than a frozen game.
         if (snd.frame_in==snd.frame_filled) {
-            if (++stalled >= SND_STALL_PASSES) break;
+            if (++stalled >= SND_STALL_PASSES) {
+                static uint32_t stall_logged = 0;
+                uint32_t t = SDL_GetTicks();
+                if (t - stall_logged >= 1000) {
+                    stall_logged = t;
+                    LOG_info("SND: device not draining at %u\n", t);
+                }
+                break;
+            }
             continue;
         }
         stalled = 0;
@@ -1454,6 +1472,134 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
     return taken;
 }
 
+///////////////////////////////////////
+// Following the audio route (HDMI)
+//
+// hdmid routes the sound by bind-mounting a config over /etc/asound.conf: HDMI
+// when the cable is in and the headphones are not, the codec otherwise. SDL
+// only reads it when the device opens, so a game started on the speaker never
+// moves to the TV, and worse, one playing on HDMI when the cable is pulled is
+// left writing to a device that stopped consuming. ALSA's blocking write then
+// waits in poll() forever: every batch burns SND_STALL_PASSES and the game
+// crawls at ~1fps, and closing the device hangs too, because SDL_CloseAudio
+// waits for that audio thread. So minarch watches the config's identity (a
+// bind mount changes its dev/ino) and reopens the device when it changes.
+
+#define SND_CONF_PATH "/etc/asound.conf"
+#define SND_CHECK_MS 500
+
+static int SND_confChanged(void) {
+    struct stat st;
+    if (stat(SND_CONF_PATH, &st)!=0) st.st_dev = st.st_ino = 0;
+    if (st.st_dev==snd.conf_dev && st.st_ino==snd.conf_ino) return 0;
+    snd.conf_dev = st.st_dev;
+    snd.conf_ino = st.st_ino;
+    return 1;
+}
+
+// The audio thread stuck in ALSA's poll() can't be interrupted: alsa-lib just
+// polls again on EINTR, and SDL keeps no handle we could snd_pcm_abort(). But
+// the PCM is a file descriptor of this process, and a DROP ioctl on it stops
+// the stream in the kernel, which wakes the poll with an error. SDL then
+// treats the device as disconnected and stops writing to it, and
+// SDL_CloseAudio can join the thread. Harmless on a healthy device: we are
+// about to close it anyway.
+static void SND_dropPlayback(void) {
+    DIR* dir = opendir("/proc/self/fd");
+    if (!dir) return;
+    struct dirent* entry;
+    while ((entry = readdir(dir))) {
+        char path[64];
+        char target[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%s", entry->d_name);
+        ssize_t len = readlink(path, target, sizeof(target)-1);
+        if (len<=0) continue;
+        target[len] = '\0';
+        // playback PCMs only: /dev/snd/pcmC<card>D<device>p
+        if (strncmp(target, "/dev/snd/pcmC", 13)!=0 || target[len-1]!='p') continue;
+        if (ioctl(atoi(entry->d_name), SNDRV_PCM_IOCTL_DROP)<0) LOG_info("SND: drop %s failed: %s\n", target, strerror(errno));
+        else LOG_info("SND: dropped %s\n", target);
+    }
+    closedir(dir);
+}
+
+static void SND_closeDevice(void) {
+    if (!snd.device_open) return;
+    SDL_PauseAudio(1);
+    SND_dropPlayback();
+    SDL_CloseAudio();
+    snd.device_open = 0;
+}
+
+// alsa-lib parses /etc/asound.conf once per process and keeps the tree: it
+// only watches alsa.conf itself, not the files that one loads, so reopening
+// "default" after hdmid switched the config would get the old device again
+// (and an HDMI one with no cable spins until it's plugged back). Dropping the
+// cached tree makes the next open read the config afresh. SDL loads libasound
+// itself, so the function is looked up in the copy it already has.
+static void SND_reloadAlsaConfig(void) {
+    void* lib = dlopen("libasound.so.2", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) {
+        LOG_info("SND: libasound not loaded, can't reload its config\n");
+        return;
+    }
+    int (*free_global)(void) = (int (*)(void))dlsym(lib, "snd_config_update_free_global");
+    if (free_global) free_global();
+    else LOG_info("SND: snd_config_update_free_global not found\n");
+    dlclose(lib);
+}
+
+// Opens the device for snd.sample_rate_in and leaves it paused
+static void SND_openDevice(void) {
+    SDL_AudioSpec spec_in;
+    SDL_AudioSpec spec_out;
+
+    // clean sdlspec
+    memset(&spec_in, 0, sizeof(SDL_AudioSpec));
+    memset(&spec_out, 0, sizeof(SDL_AudioSpec));
+
+    spec_in.freq = PLAT_pickSampleRate(snd.sample_rate_in, MAX_SAMPLE_RATE);
+    spec_in.format = AUDIO_S16;
+    spec_in.channels = 2;
+    spec_in.samples = 512;
+    spec_in.callback = SND_audioCallback;
+
+    SND_confChanged(); // what we are about to open
+    LOG_info("SND_init: Calling SDL_OpenAudio with freq %d...\n", spec_in.freq);
+    if (SDL_OpenAudio(&spec_in, &spec_out) < 0) {
+        LOG_info("SDL_OpenAudio error: %s\n", SDL_GetError());
+        snd.conf_dev = snd.conf_ino = 0; // so SND_checkDevice tries again
+        snd.device_open = 0;
+        snd.sample_rate_out = spec_in.freq;
+        return;
+    }
+    LOG_info("SND_init: SDL_OpenAudio OK\n");
+    snd.device_open = 1;
+    snd.sample_rate_out = spec_out.freq;
+}
+
+void SND_checkDevice(void) {
+    if (!snd.initialized) return;
+    uint32_t now = SDL_GetTicks();
+    if ((int32_t)(now - snd.next_check) < 0) return;
+    snd.next_check = now + SND_CHECK_MS;
+    if (!SND_confChanged()) return;
+
+    LOG_info("SND: %s changed, reopening the audio device\n", SND_CONF_PATH);
+    SND_closeDevice();
+    SND_reloadAlsaConfig();
+    SND_openDevice();
+    if (!snd.device_open) return;
+
+    // what's queued is stale (the whole ring, if the old device had died)
+    SDL_LockAudio();
+    SND_resizeBuffer();
+    SND_updateClock();
+    SDL_UnlockAudio();
+    SDL_PauseAudio(0);
+    LOG_info("SND: reopened at %iHz after %ums\n", snd.sample_rate_out, SDL_GetTicks() - now);
+}
+
 void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     LOG_info("SND_init\n");
     
@@ -1462,30 +1608,10 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     LOG_info("SND_init: SDL_InitSubSystem OK\n");
     
     snd.frame_rate = frame_rate;
-
-    SDL_AudioSpec spec_in;
-    SDL_AudioSpec spec_out;
-
-    // clean sdlspec
-    memset(&spec_in, 0, sizeof(SDL_AudioSpec));
-    memset(&spec_out, 0, sizeof(SDL_AudioSpec));
-
-    spec_in.freq = PLAT_pickSampleRate(sample_rate, MAX_SAMPLE_RATE);
-    spec_in.format = AUDIO_S16;
-    spec_in.channels = 2;
-    spec_in.samples = 512;
-    spec_in.callback = SND_audioCallback;
-    
-    LOG_info("SND_init: Calling SDL_OpenAudio with freq %d...\n", spec_in.freq);
-    if (SDL_OpenAudio(&spec_in, &spec_out) < 0) {
-        LOG_info("SDL_OpenAudio error: %s\n", SDL_GetError());
-    } else {
-        LOG_info("SND_init: SDL_OpenAudio OK\n");
-    }
+    snd.sample_rate_in  = sample_rate;
+    SND_openDevice();
     
     snd.buffer_seconds = 5;
-    snd.sample_rate_in  = sample_rate;
-    snd.sample_rate_out = spec_out.freq;
     
     snd.target = SND_TARGET_MIN;
     SND_resizeBuffer();
@@ -1494,13 +1620,14 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     SDL_PauseAudio(0);
 
     LOG_info("SND_init: sample rate: %i (req) %i (rec)\n", snd.sample_rate_in, snd.sample_rate_out);
+    snd.next_check = SDL_GetTicks() + SND_CHECK_MS;
     snd.initialized = 1;
 }
 void SND_quit(void) { // plat_sound_finish
     if (!snd.initialized) return;
     
-    SDL_PauseAudio(1);
-    SDL_CloseAudio();
+    SND_closeDevice(); // never hangs on a dead HDMI device, see above
+    snd.initialized = 0;
     
     if (snd.buffer) {
         free(snd.buffer);
