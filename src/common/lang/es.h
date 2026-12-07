@@ -80,17 +80,26 @@
 [STR_QM_ACTIVATING] = "Activando...",
 [STR_QM_USB_BUSY] = "Configurando USB: %s\n\nEspera, y no desconectes\nel cable.\n\n%d s",
 [STR_QM_USB_FAILED] = "No se ha podido configurar\nel USB (error %d).\n\nDetalles en /tmp/usbnet.log.",
+// [mod usbhost]
 [STR_QM_USB_EJECT] = "Expulsar USB",
 [STR_QM_DESC_USB_EJECT] = "Guarda lo pendiente y desmonta el pendrive,\npara sacarlo sin perder datos.",
 [STR_QM_EJECT_DONE] = "Pendrive expulsado.\n\nYa puedes desconectarlo.",
 [STR_QM_EJECT_BUSY] = "El pendrive está en uso\ny sigue montado.\n\nCierra lo que lo usa e inténtalo de nuevo.",
 [STR_QM_INFO_DRIVE] = "Pendrive: %s  ·  /tmp/usb",
 [STR_QM_INFO_ETH] = "Ethernet: %s",
+// [end]
+// [mod wifi]
 [STR_QM_INFO_WIFI] = "WiFi: %s",
+// [end]
+// [mod usbhost]
 [STR_QM_USBHOST] = "Modo host USB",
 [STR_QM_DESC_USBHOST] = "Pendrives, mandos, Ethernet y WiFi por el\npuerto USB (en Sólo carga). Apagado: nada de eso.",
+// [end]
+// [mod hdmi]
 [STR_QM_HDMI] = "Salida HDMI",
 [STR_QM_DESC_HDMI] = "Imagen y sonido en la TV con un cable\nHDMI. Apagado: solo la pantalla de la consola.",
+// [end]
+// [mod wifi]
 [STR_QM_WIFI] = "Red WiFi",
 [STR_QM_DESC_WIFI] = "La red a la que se conecta el adaptador\nWiFi USB: elige una y escribe su clave.",
 [STR_QM_WIFI_PICK] = "elegir",
@@ -106,7 +115,10 @@
 [STR_QM_WIFI_SAVE_FAILED] = "No se pudo guardar la red.",
 [STR_QM_WIFI_RESCAN] = "BUSCAR",
 [STR_QM_WIFI_JOIN] = "CONECTAR",
+// [end]
+// [mod usbhost]
 [STR_QM_INFO_NO_IP_SHORT] = "esperando IP...",
+// [end]
 [STR_QM_USB_STUCK] = "El puerto USB no responde.\n\nReinicia la consola: arranca\ncon el USB desactivado.",
 [STR_QM_INFO_ADB] = "ADB activo: conecta el cable y usa 'adb shell'",
 [STR_QM_INFO_NET] = "IP %s  ·  PC %s",
@@ -373,10 +385,12 @@
 [STR_MA_DESC_DEBUG] = "Muestra los fps, la carga de la cpu,\nla resolución y el escalador.",
 [STR_MA_OPT_MAXFF] = "Velocidad máx. de avance",
 [STR_MA_DESC_MAXFF] = "El avance rápido no pasará de la\nvelocidad elegida.",
+// [mod pads]
 [STR_MA_OPT_PADS] = "Mandos USB",
 [STR_MA_DESC_PADS] = "Desde qué jugador empiezan los mandos\nUSB: el 2 (la consola es el 1), o el 1\n(junto con la consola), para jugar en la TV.",
 [STR_MA_PADS_P2] = "Jugador 2",
 [STR_MA_PADS_P1] = "Jugador 1",
+// [end]
 [STR_MA_DESC_ACH_GAME] = "Registra los logros en este juego.\nNo: vuelven los guardados al momento.\nSí: desde la próxima vez que lo abras.",
 [STR_MA_NATIVE] = "Nativo",
 [STR_MA_ASPECT] = "Aspecto",

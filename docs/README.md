@@ -22,6 +22,7 @@ Este repositorio es un fork de [miaui-cfw/MiaUI-GPU-RG35XX](https://github.com/m
 ## Guías
 
 - [GUIA-USB-HOST-CONSOLA.md](GUIA-USB-HOST-CONSOLA.md): paso a paso para compilar, instalar y probar todo en la consola (USB y HDMI), y qué informes traer.
+- [MODULOS.md](MODULOS.md): cómo está dividido el fork en módulos (`hdmi`, `usbhost`, `pads`, `keyboard`, `wifi`, `charger`) y cómo sacar cada uno como un PR aparte para la MiaUI oficial.
 
 ## Ramas
 
@@ -41,7 +42,7 @@ Este repositorio es un fork de [miaui-cfw/MiaUI-GPU-RG35XX](https://github.com/m
 
 3. Compilar, probar e instalar sobre la consola ya actualizada a la versión nueva.
 
-Los conflictos, si los hay, aparecen en los pocos archivos que el fork comparte con el oficial: `quickmenu.c`, `api.c`, `platform.c`, `minarch.c`, `msettings.c` y los textos (`i18n_strings.h`, `lang/es.h`). Lo demás está en archivos propios.
+Los conflictos, si los hay, aparecen en los pocos archivos que el fork comparte con el oficial: `quickmenu.c`, `api.c`, `platform.c`, `minarch.c`, `msettings.c` y los textos (`i18n_strings.h`, `lang/es.h`). Lo demás está en archivos propios. Después de juntar, `python3 fork/split.py check` confirma que las marcas de módulos siguen en orden.
 
 ## Dónde está cada cosa
 
@@ -56,3 +57,4 @@ Los conflictos, si los hay, aparecen en los pocos archivos que el fork comparte 
 | `src/wifi/build-wpa_supplicant.sh` | Cómo se compiló `wpa_supplicant` |
 | `src/hdmi-update/` | Paquetes `HDMI Update.pak` / `HDMI Restore.pak` |
 | `release/` | Compilación sin buildroot y paquetes para el Updater |
+| `fork/` | Módulos: `modules.json` y `split.py` (ver [MODULOS.md](MODULOS.md)) |

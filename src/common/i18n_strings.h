@@ -91,17 +91,26 @@ X(STR_QM_INFO_ADB, "ADB on: connect the cable, then 'adb shell'")
 X(STR_QM_INFO_NET, "IP %s  ·  PC %s")
 X(STR_QM_INFO_NET_NO_PC, "IP %s  ·  waiting for the PC...")
 X(STR_QM_INFO_NO_IP, "Network on - waiting for an IP...")
+// [mod usbhost]
 X(STR_QM_USB_EJECT, "Eject USB drive")
 X(STR_QM_DESC_USB_EJECT, "Writes out what's pending and unmounts the USB\nstick, so it can be pulled out safely.")
 X(STR_QM_EJECT_DONE, "USB drive ejected.\n\nYou can unplug it now.")
 X(STR_QM_EJECT_BUSY, "The USB drive is in use\nand stays mounted.\n\nClose what's using it and try again.")
 X(STR_QM_INFO_DRIVE, "USB drive: %s  ·  /tmp/usb")
 X(STR_QM_INFO_ETH, "Ethernet: %s")
+// [end]
+// [mod wifi]
 X(STR_QM_INFO_WIFI, "WiFi: %s")
+// [end]
+// [mod usbhost]
 X(STR_QM_USBHOST, "USB host")
 X(STR_QM_DESC_USBHOST, "USB sticks, pads, Ethernet and WiFi on the\nUSB port (in Charge Only). Off: none of it.")
+// [end]
+// [mod hdmi]
 X(STR_QM_HDMI, "HDMI output")
 X(STR_QM_DESC_HDMI, "Picture and sound on the TV with an\nHDMI cable. Off: the console's screen only.")
+// [end]
+// [mod wifi]
 X(STR_QM_WIFI, "WiFi network")
 X(STR_QM_DESC_WIFI, "The network the USB WiFi dongle joins:\npick one and type its password.")
 X(STR_QM_WIFI_PICK, "choose")
@@ -117,7 +126,10 @@ X(STR_QM_WIFI_JOINING, "Joining %s...\n\nIts IP shows on this page\nonce it's co
 X(STR_QM_WIFI_SAVE_FAILED, "Couldn't save the network.")
 X(STR_QM_WIFI_RESCAN, "SCAN")
 X(STR_QM_WIFI_JOIN, "JOIN")
+// [end]
+// [mod usbhost]
 X(STR_QM_INFO_NO_IP_SHORT, "waiting for an IP...")
+// [end]
 X(STR_QM_SET, "SET")
 X(STR_QM_12_HOUR, "12 HOUR")
 X(STR_QM_24_HOUR, "24 HOUR")
@@ -175,10 +187,12 @@ X(STR_MA_OPT_DEBUG, "Debug HUD")
 X(STR_MA_DESC_DEBUG, "Show frames per second, cpu load,\nresolution, and scaler information.")
 X(STR_MA_OPT_MAXFF, "Max FF Speed")
 X(STR_MA_DESC_MAXFF, "Fast forward will not exceed the\nselected speed (but may be less\ndepending on game and emulator).")
+// [mod pads]
 X(STR_MA_OPT_PADS, "USB Pads")
 X(STR_MA_DESC_PADS, "Where USB pads start: from player 2\n(the console is player 1), or from\nplayer 1 (with the console), for a TV.")
 X(STR_MA_PADS_P2, "Player 2")
 X(STR_MA_PADS_P1, "Player 1")
+// [end]
 X(STR_MA_DESC_ACH_GAME, "Track RetroAchievements in this game.\nOff brings save states back at once,\nOn applies from the next launch.")
 X(STR_MA_NATIVE, "Native")
 X(STR_MA_ASPECT, "Aspect")

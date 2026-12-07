@@ -731,11 +731,13 @@ static char* sync_labels[] = {
     "Audio",
     NULL
 };
+// [mod pads]
 static char* pads_labels[] = { // FE_OPT_PADS: where USB pads start
     "Player 2",
     "Player 1",
     NULL
 };
+// [end]
 static char* max_ff_labels[] = {
     "None",
     "2x",
@@ -759,7 +761,9 @@ enum {
     FE_OPT_DEBUG,
     FE_OPT_MAXFF,
     FE_OPT_ACHIEVEMENTS,
+// [mod pads]
     FE_OPT_PADS,
+// [end]
     FE_OPT_COUNT,
 };
 
@@ -1148,6 +1152,7 @@ static struct Config {
                 .values = onoff_labels,
                 .labels = onoff_labels,
             },
+// [mod pads]
             [FE_OPT_PADS] = {
                 .key    = "minarch_external_pads",
                 .name    = "USB Pads",
@@ -1158,6 +1163,7 @@ static struct Config {
                 .values = pads_labels,
                 .labels = pads_labels,
             },
+// [end]
             [FE_OPT_COUNT] = {NULL}
         }
     },
@@ -1249,10 +1255,12 @@ static void Config_syncFrontend(char* key, int value) {
         if (!value && RA_isActive()) RA_unloadGame();
         i = FE_OPT_ACHIEVEMENTS;
     }
+// [mod pads]
     else if (exactMatch(key,config.frontend.options[FE_OPT_PADS].key)) {
         PAD_setExternalFirst(value);
         i = FE_OPT_PADS;
     }
+// [end]
     if (i==-1) return;
     Option* option = &config.frontend.options[i];
     option->value = value;
@@ -1819,9 +1827,11 @@ static uint32_t current_input_frame = 0;
 static uint32_t buttons = 0; // RETRO_DEVICE_ID_JOYPAD_* buttons
 static int ignore_menu = 0;
 static void input_poll_callback(void) {
+// [mod pads]
     // in game a USB pad is its own player: only its MENU reaches the
     // shortcuts and the menu (Menu_loop gives it the rest back)
     PAD_setExternalUI(0);
+// [end]
     PAD_poll();
 
     int show_setting = 0;
@@ -1935,6 +1945,7 @@ static void input_poll_callback(void) {
 }
 static int16_t input_state_callback(unsigned port, unsigned device, unsigned index, unsigned id) {
     // id == RETRO_DEVICE_ID_JOYPAD_MASK or RETRO_DEVICE_ID_JOYPAD_*
+// [mod pads]
     // port 0: the built-in pad (as mapped in Controls), plus a USB pad when
     // they start from player 1; ports 1-3: USB pads (PAD_portButtons)
     if (port < PAD_PORTS && device == RETRO_DEVICE_JOYPAD && index == 0) {
@@ -1944,6 +1955,11 @@ static int16_t input_state_callback(unsigned port, unsigned device, unsigned ind
         return (pressed >> id) & 1;
     } else if (port < PAD_PORTS && device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
         return PAD_portAxis(port, index, id); // only USB pads have sticks
+// [else]
+//~    if (port == 0 && device == RETRO_DEVICE_JOYPAD && index == 0) {
+//~        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return buttons;
+//~        return (buttons >> id) & 1;
+// [end]
     } else if (device == RETRO_DEVICE_KEYBOARD) {
         return (keyboard_state[id] == current_input_frame) ? 1 : 0;
     }
@@ -2107,7 +2123,9 @@ static void Core_applyTiming(double fps, double sample_rate) {
     }
 }
 
+// [mod pads]
 static unsigned core_ports = 0; // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO's; 0: the core didn't say
+// [end]
 static bool environment_callback(unsigned cmd, void *data) { // copied from picoarch initially
     // LOG_info("environment_callback: %i\n", cmd);
     
@@ -2260,6 +2278,7 @@ static bool environment_callback(unsigned cmd, void *data) { // copied from pico
         retro_keyboard_cb = cb->callback;
         break;
     }
+// [mod pads]
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: { /* 35 */
         // one entry per port the core has, then a {NULL, 0}: only those get
         // set_controller_port_device (a core needn't check the port number)
@@ -2269,6 +2288,9 @@ static bool environment_callback(unsigned cmd, void *data) { // copied from pico
         LOG_info("core ports: %u\n", core_ports);
         break;
     }
+// [else]
+//~    // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO 35
+// [end]
     case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: { /* 36 | RETRO_ENVIRONMENT_EXPERIMENTAL */
         // only consumed by the achievement runtime, which needs the core's
         // address space to resolve the addresses baked into the triggers
@@ -3200,11 +3222,15 @@ int Core_load(void) {
     // NOTE: must be called after core.load_game!
     struct retro_system_av_info av_info = {};
     core.get_system_av_info(&av_info);
+// [mod pads]
     // USB pads play on 1-3: a joypad is every port's default device, so only
     // the ports the core says it has are set (port 0 as before if it says none)
     unsigned ports = core_ports ? core_ports : 1;
     for (unsigned port = 0; port < ports && port < PAD_PORTS; port++)
         core.set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+// [else]
+//~    core.set_controller_port_device(0, 1);
+// [end]
     
     
     core.fps = av_info.timing.fps;
@@ -4025,7 +4051,11 @@ static MenuList options_menu = {
 
 static void Menu_localize(void) {
     #define TS(id) ((char*)T(id))
+// [mod pads]
     static char* onoff[3], *scaling[5], *sharpness[3], *tearing[4], *sync[3], *overclock[4], *max_ff[9], *pads[3];
+// [else]
+//~    static char* onoff[3], *scaling[5], *sharpness[3], *tearing[4], *sync[3], *overclock[4], *max_ff[9];
+// [end]
     onoff[0] = TS(STR_QM_OFF); onoff[1] = TS(STR_QM_ON);
     scaling[SCALE_NATIVE] = TS(STR_MA_NATIVE); scaling[SCALE_ASPECT] = TS(STR_MA_ASPECT);
     scaling[SCALE_FULLSCREEN] = TS(STR_MA_FULLSCREEN); scaling[SCALE_CROPPED] = TS(STR_MA_CROPPED);
@@ -4034,7 +4064,9 @@ static void Menu_localize(void) {
     sync[0] = TS(STR_MA_VIDEO); sync[1] = TS(STR_MA_AUDIO);
     overclock[0] = TS(STR_MA_POWERSAVE); overclock[1] = TS(STR_MA_NORMAL); overclock[2] = TS(STR_MA_PERFORMANCE);
     max_ff[0] = TS(STR_MA_NONE);
+// [mod pads]
     pads[0] = TS(STR_MA_PADS_P2); pads[1] = TS(STR_MA_PADS_P1);
+// [end]
     for (int i=1; i<8; i++) max_ff[i] = max_ff_labels[i]; // 2x..8x
 
     static const struct { int opt; int name; int desc; char** labels; } fe[] = {
@@ -4046,7 +4078,9 @@ static void Menu_localize(void) {
         {FE_OPT_DEBUG,     STR_MA_OPT_DEBUG,     STR_MA_DESC_DEBUG,     onoff},
         {FE_OPT_MAXFF,     STR_MA_OPT_MAXFF,     STR_MA_DESC_MAXFF,     max_ff},
         {FE_OPT_ACHIEVEMENTS, STR_QM_ACHIEVEMENTS, STR_MA_DESC_ACH_GAME, onoff},
+// [mod pads]
         {FE_OPT_PADS,      STR_MA_OPT_PADS,      STR_MA_DESC_PADS,      pads},
+// [end]
     };
     for (int i=0; i<(int)(sizeof(fe)/sizeof(fe[0])); i++) {
         Option* option = &config.frontend.options[fe[i].opt];
@@ -5224,7 +5258,9 @@ static void Menu_loop(void) {
     
     fast_forward = 0; // TODO: I can't remember why I do this but I find it kinda annoying...
     PWR_enableAutosleep();
+// [mod pads]
     PAD_setExternalUI(1); // a USB pad drives the menu too
+// [end]
     PAD_reset();
     
     // if (!HAS_POWER_BUTTON && !HAS_POWEROFF_BUTTON) {
@@ -5732,7 +5768,9 @@ int main(int argc , char* argv[]) {
         if (show_menu) Menu_loop();
         
         trackFPS();
+// [mod hdmi]
         SND_checkDevice(); // follow hdmid's audio route: TV, speaker or headphones
+// [end]
         PROF_END(PROF_FRAME_TOTAL);
         
         // TODO: this is working as expected 

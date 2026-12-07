@@ -1,8 +1,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+// [mod pads]
 #include <string.h>
 #include <ctype.h>
+// [end]
 #include <linux/fb.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -10,16 +12,20 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
+// [mod hdmi]
 #include <dirent.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <sound/asound.h>
+// [end]
 
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+// [mod pads]
 #include <ctype.h>
+// [end]
 #include <time.h>
 
 #include <msettings.h>
@@ -1037,11 +1043,13 @@ static struct SND_Context {
     int starved;        // set by the callback when it ran out; read under the audio lock
     double target;      // ring fill the video clock steers toward, 0..1
     double last_fill;   // fill at the previous batch, 0..1
+// [mod hdmi]
 
     int device_open;            // SDL_OpenAudio succeeded; see SND_checkDevice
     dev_t conf_dev;             // identity of /etc/asound.conf when the device was opened
     ino_t conf_ino;
     uint32_t next_check;        // SDL_GetTicks of the next SND_checkDevice look
+// [end]
 } snd = {0};
 
 /**
@@ -1391,7 +1399,9 @@ static void SND_updateClock(void) {
 // the ring then has to drain in real time. That is a 0.2fps emulator.
 size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_sound_write / plat_sound_write_resample
     if (snd.frame_count==0) return 0;
+// [mod hdmi]
     if (!snd.device_open) return frame_count; // no device to pace us: drop it, SND_checkDevice retries
+// [end]
     
     SDL_LockAudio();
     SND_updateClock();
@@ -1443,6 +1453,7 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
         // a short count instead: the core keeps the rest, and the worst case
         // is dropped audio rather than a frozen game.
         if (snd.frame_in==snd.frame_filled) {
+// [mod hdmi]
             if (++stalled >= SND_STALL_PASSES) {
                 static uint32_t stall_logged = 0;
                 uint32_t t = SDL_GetTicks();
@@ -1452,6 +1463,9 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
                 }
                 break;
             }
+// [else]
+//~            if (++stalled >= SND_STALL_PASSES) break;
+// [end]
             continue;
         }
         stalled = 0;
@@ -1472,6 +1486,7 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
     return taken;
 }
 
+// [mod hdmi]
 ///////////////////////////////////////
 // Following the audio route (HDMI)
 //
@@ -1548,9 +1563,21 @@ static void SND_reloadAlsaConfig(void) {
     else LOG_info("SND: snd_config_update_free_global not found\n");
     dlclose(lib);
 }
+// [else]
+//~void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
+//~    LOG_info("SND_init\n");
+//~    
+//~    LOG_info("SND_init: calling SDL_InitSubSystem...\n");
+//~    SDL_InitSubSystem(SDL_INIT_AUDIO);
+//~    LOG_info("SND_init: SDL_InitSubSystem OK\n");
+//~    
+//~    snd.frame_rate = frame_rate;
+// [end]
 
+// [mod hdmi]
 // Opens the device for snd.sample_rate_in and leaves it paused
 static void SND_openDevice(void) {
+// [end]
     SDL_AudioSpec spec_in;
     SDL_AudioSpec spec_out;
 
@@ -1558,21 +1585,35 @@ static void SND_openDevice(void) {
     memset(&spec_in, 0, sizeof(SDL_AudioSpec));
     memset(&spec_out, 0, sizeof(SDL_AudioSpec));
 
+// [mod hdmi]
     spec_in.freq = PLAT_pickSampleRate(snd.sample_rate_in, MAX_SAMPLE_RATE);
+// [else]
+//~    spec_in.freq = PLAT_pickSampleRate(sample_rate, MAX_SAMPLE_RATE);
+// [end]
     spec_in.format = AUDIO_S16;
     spec_in.channels = 2;
     spec_in.samples = 512;
     spec_in.callback = SND_audioCallback;
+// [mod hdmi]
 
     SND_confChanged(); // what we are about to open
+// [else]
+//~    
+// [end]
     LOG_info("SND_init: Calling SDL_OpenAudio with freq %d...\n", spec_in.freq);
     if (SDL_OpenAudio(&spec_in, &spec_out) < 0) {
         LOG_info("SDL_OpenAudio error: %s\n", SDL_GetError());
+// [mod hdmi]
         snd.conf_dev = snd.conf_ino = 0; // so SND_checkDevice tries again
         snd.device_open = 0;
         snd.sample_rate_out = spec_in.freq;
         return;
+// [else]
+//~    } else {
+//~        LOG_info("SND_init: SDL_OpenAudio OK\n");
+// [end]
     }
+// [mod hdmi]
     LOG_info("SND_init: SDL_OpenAudio OK\n");
     snd.device_open = 1;
     snd.sample_rate_out = spec_out.freq;
@@ -1602,16 +1643,25 @@ void SND_checkDevice(void) {
 
 void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     LOG_info("SND_init\n");
+// [end]
     
+// [mod hdmi]
     LOG_info("SND_init: calling SDL_InitSubSystem...\n");
     SDL_InitSubSystem(SDL_INIT_AUDIO);
     LOG_info("SND_init: SDL_InitSubSystem OK\n");
     
     snd.frame_rate = frame_rate;
+// [else]
+//~    snd.buffer_seconds = 5;
+// [end]
     snd.sample_rate_in  = sample_rate;
+// [mod hdmi]
     SND_openDevice();
     
     snd.buffer_seconds = 5;
+// [else]
+//~    snd.sample_rate_out = spec_out.freq;
+// [end]
     
     snd.target = SND_TARGET_MIN;
     SND_resizeBuffer();
@@ -1620,14 +1670,21 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     SDL_PauseAudio(0);
 
     LOG_info("SND_init: sample rate: %i (req) %i (rec)\n", snd.sample_rate_in, snd.sample_rate_out);
+// [mod hdmi]
     snd.next_check = SDL_GetTicks() + SND_CHECK_MS;
+// [end]
     snd.initialized = 1;
 }
 void SND_quit(void) { // plat_sound_finish
     if (!snd.initialized) return;
     
+// [mod hdmi]
     SND_closeDevice(); // never hangs on a dead HDMI device, see above
     snd.initialized = 0;
+// [else]
+//~    SDL_PauseAudio(1);
+//~    SDL_CloseAudio();
+// [end]
     
     if (snd.buffer) {
         free(snd.buffer);
@@ -1648,6 +1705,7 @@ static struct PAD_Context {
 } pad;
 #define PAD_REPEAT_DELAY    300
 #define PAD_REPEAT_INTERVAL 100
+// [mod pads]
 
 // one button of the PAD_* state, pressed or released (repeat included)
 static void pad_set(int id, int pressed, uint32_t tick) {
@@ -1895,6 +1953,7 @@ int PAD_portAxis(int port, int stick, int axis) {
     if (slot < 0 || stick < 0 || stick > 1 || axis < 0 || axis > 1) return 0;
     return ext[slot].axes[stick * 2 + axis];
 }
+// [end]
 void PAD_reset(void) {
     pad.just_pressed = BTN_NONE;
     pad.is_pressed = BTN_NONE;
@@ -1921,14 +1980,17 @@ void PAD_poll(void) {
         }
     }
     
+// [mod pads]
     if (!ext_ready) ext_init();
 
+// [end]
     // the actual poll
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         int btn = BTN_NONE;
         int pressed = 0; // 0=up,1=down
         int id = -1;
+// [mod pads]
         if (event.type==SDL_JOYDEVICEADDED) { ext_add(event.jdevice.which); continue; }
         if (event.type==SDL_JOYDEVICEREMOVED) { ext_remove(event.jdevice.which, tick); continue; }
         // raw joystick events are the built-in pad's: external pads are read
@@ -1942,6 +2004,7 @@ void PAD_poll(void) {
         if ((event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) && ext_owns(event.jbutton.which)) continue;
         if (event.type==SDL_JOYHATMOTION && ext_owns(event.jhat.which)) continue;
         if (event.type==SDL_JOYAXISMOTION && ext_owns(event.jaxis.which)) continue;
+// [end]
         if (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) {
             uint8_t code = event.key.keysym.scancode;
             pressed = event.type==SDL_KEYDOWN;
@@ -2068,9 +2131,11 @@ void PAD_poll(void) {
             pad.repeat_at[id]    = tick + PAD_REPEAT_DELAY;
         }
     }
+// [mod pads]
 
     for (int i = 0; i < EXT_MAX; i++) if (ext[i].joy) ext_read(i);
     ext_toUI(tick);
+// [end]
 }
 
 int PAD_anyPressed(void)        { return pad.is_pressed!=BTN_NONE; }

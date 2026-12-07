@@ -236,7 +236,9 @@ int SND_isVideoClocked(void); // 1 when vsync paces the emulator and audio is re
 void SND_setFrameRate(double frame_rate); // update the pacing rate in place, no audio restart
 void SND_setVideoSync(int enabled); // 0 = always pace by audio (exact core speed)
 void SND_quit(void);
+// [mod hdmi]
 void SND_checkDevice(void); // once a frame: reopens the device when hdmid moves the audio (HDMI/codec)
+// [end]
 // Mixes a short two-note chime into the output. Non-blocking and callable from
 // any thread; synthesised in the audio callback, so it never adds work to the
 // emulation loop and never ducks the game audio.
@@ -254,6 +256,7 @@ int PAD_justRepeated(int btn);
 
 int PAD_tappedMenu(uint32_t now); // special case, returns 1 on release of BTN_MENU within 250ms if BTN_PLUS/BTN_MINUS haven't been pressed
 
+// [mod pads]
 // External pads (USB, or anything that isn't the built-in pad): opened as
 // they come and go, through SDL's GameController mappings (SDL's own, plus
 // gamecontrollerdb.txt in USERDATA_PATH or SDCARD_PATH) or, for a pad SDL
@@ -280,6 +283,7 @@ int PLAT_internalJoystick(void); // the built-in pad's SDL instance id, -1 if it
 int PLAT_isExternalJoystick(int device_index); // USB or Bluetooth
 void PLAT_inputDiag(const char* fmt, ...); // /userdata/Profile/input-diag-<program>.txt, capped
 
+// [end]
 ///////////////////////////////
 
 void VIB_init(void);
