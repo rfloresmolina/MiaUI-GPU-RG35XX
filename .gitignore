@@ -48,3 +48,7 @@ modules.order
 /src/kernel-rg35xx/uImage-*
 /src/kernel-rg35xx/modules-test*/
 /src/kernel-rg35xx/installed-modules/
+
+# release/: packaging output
+release/out/
+src/minarch/rcheevos/
