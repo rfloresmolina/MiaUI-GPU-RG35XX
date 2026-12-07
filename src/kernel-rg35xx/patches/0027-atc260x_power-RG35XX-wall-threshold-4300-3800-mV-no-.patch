@@ -1,0 +1,39 @@
+From 1ddce3cb71749a248795b42b1ef8d97ac5c395d8 Mon Sep 17 00:00:00 2001
+From: kernel-rg35xx <claude@anthropic.com>
+Date: Thu, 3 Dec 2026 14:21:18 +0000
+Subject: atc260x_power: RG35XX wall threshold 4300 -> 3800 mV (no charger
+ cycling)
+
+Without an external DC-DC (ext_dcdc_exist = 0, the RG35XX) the charger
+treats WALLV below wall_v_thresh, 4300 mV, as "adapter unplugged". A USB
+port sags to about 4.28 V at 660 mA of charge current, so the charger
+switched itself off and on every few seconds: the charger screen blinks,
+Mains online/offline uevents repeat, and ADB over the same port drops.
+The Garlic OS kernel (Anbernic's newer driver) uses 3800 mV in this
+case: at 4.18 V and 800 mA it keeps charging.
+
+Measured and fixed first by hitaloose in the Onion port for the RG35XX
+(platform/rg35xx/kernel/patches/0004-atc260x-wall-threshold.patch);
+the same one-line change, rebased on this series.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/atc260x_power/atc260x_power_main.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/power/atc260x_power/atc260x_power_main.c b/drivers/power/atc260x_power/atc260x_power_main.c
+index a8670a11..ef0db004 100755
+--- a/drivers/power/atc260x_power/atc260x_power_main.c
++++ b/drivers/power/atc260x_power/atc260x_power_main.c
+@@ -2740,7 +2740,7 @@ static int atc260x_get_cfg_item(struct atc260x_charger *charger)
+ 	} 
+ 	else 
+ 	{
+-		charger->wall_v_thresh = 4300;   /*modified by cxj @2015-01-16:4200-->4300*/
++		charger->wall_v_thresh = 3800;   /* RG35XX: a USB port sags to ~4.28 V at 660 mA; Anbernic's newer driver uses 3800 */
+ 	}
+     
+ 	property = of_get_property(charger->node, "enable_vbus_current_limited", &len);
+-- 
+2.43.0
+

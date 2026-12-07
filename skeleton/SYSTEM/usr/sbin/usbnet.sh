@@ -160,6 +160,8 @@ to_device_mode() {
         return
     fi
     checkpoint "switching the port from host to device mode"
+    # USB sticks mounted by usbhostd go away with host mode: unmount them first
+    [ -x "$HERE/usbhostd.sh" ] && run "$HERE/usbhostd.sh" eject
     sysfile "$MON/idpin_debug" 1
     sysfile "$MON/usb_con_msg" USB_A_OUT
     sysfile "$MON/usb_con_msg" USB_B_IN

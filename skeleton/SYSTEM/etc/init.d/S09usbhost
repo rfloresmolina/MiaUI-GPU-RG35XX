@@ -1,0 +1,23 @@
+#!/bin/sh
+#
+# Starts usbhostd (USB sticks, audio/MIDI and pads on the port in host mode)
+#
+
+case "$1" in
+    start)
+        /usr/sbin/usbhostd.sh &
+    ;;
+    stop)
+        killall usbhostd.sh 2>/dev/null
+    ;;
+    restart|reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+    ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+esac
+
+exit $?

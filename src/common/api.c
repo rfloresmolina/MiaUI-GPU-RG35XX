@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
+#include <ctype.h>
 #include <linux/fb.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -8,11 +10,16 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <sound/asound.h>
 
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 
 #include <msettings.h>
@@ -1030,6 +1037,11 @@ static struct SND_Context {
     int starved;        // set by the callback when it ran out; read under the audio lock
     double target;      // ring fill the video clock steers toward, 0..1
     double last_fill;   // fill at the previous batch, 0..1
+
+    int device_open;            // SDL_OpenAudio succeeded; see SND_checkDevice
+    dev_t conf_dev;             // identity of /etc/asound.conf when the device was opened
+    ino_t conf_ino;
+    uint32_t next_check;        // SDL_GetTicks of the next SND_checkDevice look
 } snd = {0};
 
 /**
@@ -1379,6 +1391,7 @@ static void SND_updateClock(void) {
 // the ring then has to drain in real time. That is a 0.2fps emulator.
 size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_sound_write / plat_sound_write_resample
     if (snd.frame_count==0) return 0;
+    if (!snd.device_open) return frame_count; // no device to pace us: drop it, SND_checkDevice retries
     
     SDL_LockAudio();
     SND_updateClock();
@@ -1430,7 +1443,15 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
         // a short count instead: the core keeps the rest, and the worst case
         // is dropped audio rather than a frozen game.
         if (snd.frame_in==snd.frame_filled) {
-            if (++stalled >= SND_STALL_PASSES) break;
+            if (++stalled >= SND_STALL_PASSES) {
+                static uint32_t stall_logged = 0;
+                uint32_t t = SDL_GetTicks();
+                if (t - stall_logged >= 1000) {
+                    stall_logged = t;
+                    LOG_info("SND: device not draining at %u\n", t);
+                }
+                break;
+            }
             continue;
         }
         stalled = 0;
@@ -1451,6 +1472,134 @@ size_t SND_batchSamples(const SND_Frame* frames, size_t frame_count) { // plat_s
     return taken;
 }
 
+///////////////////////////////////////
+// Following the audio route (HDMI)
+//
+// hdmid routes the sound by bind-mounting a config over /etc/asound.conf: HDMI
+// when the cable is in and the headphones are not, the codec otherwise. SDL
+// only reads it when the device opens, so a game started on the speaker never
+// moves to the TV, and worse, one playing on HDMI when the cable is pulled is
+// left writing to a device that stopped consuming. ALSA's blocking write then
+// waits in poll() forever: every batch burns SND_STALL_PASSES and the game
+// crawls at ~1fps, and closing the device hangs too, because SDL_CloseAudio
+// waits for that audio thread. So minarch watches the config's identity (a
+// bind mount changes its dev/ino) and reopens the device when it changes.
+
+#define SND_CONF_PATH "/etc/asound.conf"
+#define SND_CHECK_MS 500
+
+static int SND_confChanged(void) {
+    struct stat st;
+    if (stat(SND_CONF_PATH, &st)!=0) st.st_dev = st.st_ino = 0;
+    if (st.st_dev==snd.conf_dev && st.st_ino==snd.conf_ino) return 0;
+    snd.conf_dev = st.st_dev;
+    snd.conf_ino = st.st_ino;
+    return 1;
+}
+
+// The audio thread stuck in ALSA's poll() can't be interrupted: alsa-lib just
+// polls again on EINTR, and SDL keeps no handle we could snd_pcm_abort(). But
+// the PCM is a file descriptor of this process, and a DROP ioctl on it stops
+// the stream in the kernel, which wakes the poll with an error. SDL then
+// treats the device as disconnected and stops writing to it, and
+// SDL_CloseAudio can join the thread. Harmless on a healthy device: we are
+// about to close it anyway.
+static void SND_dropPlayback(void) {
+    DIR* dir = opendir("/proc/self/fd");
+    if (!dir) return;
+    struct dirent* entry;
+    while ((entry = readdir(dir))) {
+        char path[64];
+        char target[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%s", entry->d_name);
+        ssize_t len = readlink(path, target, sizeof(target)-1);
+        if (len<=0) continue;
+        target[len] = '\0';
+        // playback PCMs only: /dev/snd/pcmC<card>D<device>p
+        if (strncmp(target, "/dev/snd/pcmC", 13)!=0 || target[len-1]!='p') continue;
+        if (ioctl(atoi(entry->d_name), SNDRV_PCM_IOCTL_DROP)<0) LOG_info("SND: drop %s failed: %s\n", target, strerror(errno));
+        else LOG_info("SND: dropped %s\n", target);
+    }
+    closedir(dir);
+}
+
+static void SND_closeDevice(void) {
+    if (!snd.device_open) return;
+    SDL_PauseAudio(1);
+    SND_dropPlayback();
+    SDL_CloseAudio();
+    snd.device_open = 0;
+}
+
+// alsa-lib parses /etc/asound.conf once per process and keeps the tree: it
+// only watches alsa.conf itself, not the files that one loads, so reopening
+// "default" after hdmid switched the config would get the old device again
+// (and an HDMI one with no cable spins until it's plugged back). Dropping the
+// cached tree makes the next open read the config afresh. SDL loads libasound
+// itself, so the function is looked up in the copy it already has.
+static void SND_reloadAlsaConfig(void) {
+    void* lib = dlopen("libasound.so.2", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) {
+        LOG_info("SND: libasound not loaded, can't reload its config\n");
+        return;
+    }
+    int (*free_global)(void) = (int (*)(void))dlsym(lib, "snd_config_update_free_global");
+    if (free_global) free_global();
+    else LOG_info("SND: snd_config_update_free_global not found\n");
+    dlclose(lib);
+}
+
+// Opens the device for snd.sample_rate_in and leaves it paused
+static void SND_openDevice(void) {
+    SDL_AudioSpec spec_in;
+    SDL_AudioSpec spec_out;
+
+    // clean sdlspec
+    memset(&spec_in, 0, sizeof(SDL_AudioSpec));
+    memset(&spec_out, 0, sizeof(SDL_AudioSpec));
+
+    spec_in.freq = PLAT_pickSampleRate(snd.sample_rate_in, MAX_SAMPLE_RATE);
+    spec_in.format = AUDIO_S16;
+    spec_in.channels = 2;
+    spec_in.samples = 512;
+    spec_in.callback = SND_audioCallback;
+
+    SND_confChanged(); // what we are about to open
+    LOG_info("SND_init: Calling SDL_OpenAudio with freq %d...\n", spec_in.freq);
+    if (SDL_OpenAudio(&spec_in, &spec_out) < 0) {
+        LOG_info("SDL_OpenAudio error: %s\n", SDL_GetError());
+        snd.conf_dev = snd.conf_ino = 0; // so SND_checkDevice tries again
+        snd.device_open = 0;
+        snd.sample_rate_out = spec_in.freq;
+        return;
+    }
+    LOG_info("SND_init: SDL_OpenAudio OK\n");
+    snd.device_open = 1;
+    snd.sample_rate_out = spec_out.freq;
+}
+
+void SND_checkDevice(void) {
+    if (!snd.initialized) return;
+    uint32_t now = SDL_GetTicks();
+    if ((int32_t)(now - snd.next_check) < 0) return;
+    snd.next_check = now + SND_CHECK_MS;
+    if (!SND_confChanged()) return;
+
+    LOG_info("SND: %s changed, reopening the audio device\n", SND_CONF_PATH);
+    SND_closeDevice();
+    SND_reloadAlsaConfig();
+    SND_openDevice();
+    if (!snd.device_open) return;
+
+    // what's queued is stale (the whole ring, if the old device had died)
+    SDL_LockAudio();
+    SND_resizeBuffer();
+    SND_updateClock();
+    SDL_UnlockAudio();
+    SDL_PauseAudio(0);
+    LOG_info("SND: reopened at %iHz after %ums\n", snd.sample_rate_out, SDL_GetTicks() - now);
+}
+
 void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     LOG_info("SND_init\n");
     
@@ -1459,30 +1608,10 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     LOG_info("SND_init: SDL_InitSubSystem OK\n");
     
     snd.frame_rate = frame_rate;
-
-    SDL_AudioSpec spec_in;
-    SDL_AudioSpec spec_out;
-
-    // clean sdlspec
-    memset(&spec_in, 0, sizeof(SDL_AudioSpec));
-    memset(&spec_out, 0, sizeof(SDL_AudioSpec));
-
-    spec_in.freq = PLAT_pickSampleRate(sample_rate, MAX_SAMPLE_RATE);
-    spec_in.format = AUDIO_S16;
-    spec_in.channels = 2;
-    spec_in.samples = 512;
-    spec_in.callback = SND_audioCallback;
-    
-    LOG_info("SND_init: Calling SDL_OpenAudio with freq %d...\n", spec_in.freq);
-    if (SDL_OpenAudio(&spec_in, &spec_out) < 0) {
-        LOG_info("SDL_OpenAudio error: %s\n", SDL_GetError());
-    } else {
-        LOG_info("SND_init: SDL_OpenAudio OK\n");
-    }
+    snd.sample_rate_in  = sample_rate;
+    SND_openDevice();
     
     snd.buffer_seconds = 5;
-    snd.sample_rate_in  = sample_rate;
-    snd.sample_rate_out = spec_out.freq;
     
     snd.target = SND_TARGET_MIN;
     SND_resizeBuffer();
@@ -1491,13 +1620,14 @@ void SND_init(double sample_rate, double frame_rate) { // plat_sound_init
     SDL_PauseAudio(0);
 
     LOG_info("SND_init: sample rate: %i (req) %i (rec)\n", snd.sample_rate_in, snd.sample_rate_out);
+    snd.next_check = SDL_GetTicks() + SND_CHECK_MS;
     snd.initialized = 1;
 }
 void SND_quit(void) { // plat_sound_finish
     if (!snd.initialized) return;
     
-    SDL_PauseAudio(1);
-    SDL_CloseAudio();
+    SND_closeDevice(); // never hangs on a dead HDMI device, see above
+    snd.initialized = 0;
     
     if (snd.buffer) {
         free(snd.buffer);
@@ -1518,6 +1648,253 @@ static struct PAD_Context {
 } pad;
 #define PAD_REPEAT_DELAY    300
 #define PAD_REPEAT_INTERVAL 100
+
+// one button of the PAD_* state, pressed or released (repeat included)
+static void pad_set(int id, int pressed, uint32_t tick) {
+    int btn = 1 << id;
+    if (!pressed) {
+        if (!(pad.is_pressed & btn)) return;
+        pad.is_pressed &= ~btn;
+        // a tap that came and went within one poll still counts once
+        if (!(pad.just_pressed & btn)) pad.just_repeated &= ~btn;
+        pad.just_released |= btn;
+    }
+    else if (!(pad.is_pressed & btn)) {
+        pad.just_pressed |= btn;
+        pad.just_repeated |= btn;
+        pad.is_pressed |= btn;
+        pad.repeat_at[id] = tick + PAD_REPEAT_DELAY;
+    }
+}
+
+// -------------------------------------------------------------------------
+// External pads (see api.h)
+
+#define EXT_MAX PAD_PORTS
+#define EXT_AXIS_DPAD 16384 // a stick past half way also presses the d-pad
+static struct {
+    SDL_GameController* gc; // SDL knows its layout
+    SDL_Joystick* joy;      // gc's, or opened raw: the generic layout
+    SDL_JoystickID id;
+    int buttons;            // PAD_RETRO_* bits
+    int guide;              // its home/guide button: MENU
+    int16_t axes[4];        // left x, y, right x, y
+    int ui;                 // the BTN_ID_* bits it holds down in the PAD_* state
+} ext[EXT_MAX];
+static int ext_first = 0;   // from player 1 instead of 2
+static int ext_ui = 1;      // also menus and shortcuts
+static int ext_ready = 0;
+
+// PAD_RETRO_* -> the BTN_ID_* a menu understands
+static const int ext_ui_ids[16] = {
+    [PAD_RETRO_B] = BTN_ID_B, [PAD_RETRO_Y] = BTN_ID_Y, [PAD_RETRO_SELECT] = BTN_ID_SELECT, [PAD_RETRO_START] = BTN_ID_START,
+    [PAD_RETRO_UP] = BTN_ID_UP, [PAD_RETRO_DOWN] = BTN_ID_DOWN, [PAD_RETRO_LEFT] = BTN_ID_LEFT, [PAD_RETRO_RIGHT] = BTN_ID_RIGHT,
+    [PAD_RETRO_A] = BTN_ID_A, [PAD_RETRO_X] = BTN_ID_X, [PAD_RETRO_L] = BTN_ID_L1, [PAD_RETRO_R] = BTN_ID_R1,
+    [PAD_RETRO_L2] = BTN_ID_L2, [PAD_RETRO_R2] = BTN_ID_R2, [PAD_RETRO_L3] = BTN_ID_L3, [PAD_RETRO_R3] = BTN_ID_R3,
+};
+
+// the game controller subsystem and its mappings, only once an external pad
+// shows up: without one, SDL runs exactly as before the USB host work
+static void ext_gcInit(void) {
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    // extra mappings: the community's gamecontrollerdb.txt, on the SD card
+    const char* dbs[] = {USERDATA_PATH "/gamecontrollerdb.txt", SDCARD_PATH "/gamecontrollerdb.txt"};
+    for (int i = 0; i < 2; i++) {
+        if (access(dbs[i], R_OK)) continue;
+        int n = SDL_GameControllerAddMappingsFromFile(dbs[i]);
+        LOG_info("PAD: %i mappings from %s\n", n, dbs[i]);
+    }
+}
+
+// xpad (the kernel's Xbox 360 driver) gives every pad the same layout, but
+// SDL only knows the vid:pids in its list: a receiver xpad took by id (an
+// 8BitDo in X mode, a 360 wireless clone: usbhostd.sh) is "Generic X-Box pad".
+// Such a pad gets the xpad layout; the d-pad is a hat on wired pads, four
+// buttons (b11-b14) on wireless receivers.
+static void ext_xpadMapping(int index) {
+    if (SDL_IsGameController(index)) return;
+    const char* name = SDL_JoystickNameForIndex(index);
+    char low[128] = "";
+    for (int i = 0; name && name[i] && i < (int)sizeof(low) - 1; i++) low[i] = tolower((unsigned char)name[i]), low[i + 1] = '\0';
+    if (!strstr(low, "x-box") && !strstr(low, "xbox")) return;
+    SDL_Joystick* j = SDL_JoystickOpen(index);
+    if (!j) return;
+    int hat = SDL_JoystickNumHats(j) > 0;
+    int ok = SDL_JoystickNumButtons(j) >= (hat ? 11 : 15) && SDL_JoystickNumAxes(j) >= 6;
+    SDL_JoystickClose(j);
+    if (!ok) return;
+    char guid[64], map[512];
+    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), guid, sizeof(guid));
+    snprintf(map, sizeof(map),
+        "%s,%s,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,"
+        "leftstick:b9,rightstick:b10,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,%s",
+        guid, "xpad pad", hat ? "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8" : "dpleft:b11,dpright:b12,dpup:b13,dpdown:b14");
+    if (SDL_GameControllerAddMapping(map) >= 0) LOG_info("PAD: xpad layout for %s (%s)\n", name, guid);
+}
+
+static int ext_owns(SDL_JoystickID id) {
+    for (int i = 0; i < EXT_MAX; i++) if (ext[i].joy && ext[i].id == id) return 1;
+    return 0;
+}
+
+static void ext_add(int index) {
+    if (!PLAT_isExternalJoystick(index)) return;
+    ext_gcInit();
+    ext_xpadMapping(index);
+    SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(index);
+    int slot = -1;
+    for (int i = EXT_MAX - 1; i >= 0; i--) {
+        if (ext[i].joy && ext[i].id == id) return; // already open
+        if (!ext[i].joy) slot = i;
+    }
+    if (slot < 0) {
+        LOG_info("PAD: no free player for %s\n", SDL_JoystickNameForIndex(index));
+        return;
+    }
+    memset(&ext[slot], 0, sizeof(ext[slot]));
+    if (SDL_IsGameController(index)) {
+        ext[slot].gc = SDL_GameControllerOpen(index);
+        if (ext[slot].gc) ext[slot].joy = SDL_GameControllerGetJoystick(ext[slot].gc);
+    }
+    if (!ext[slot].joy) ext[slot].joy = SDL_JoystickOpen(index);
+    if (!ext[slot].joy) {
+        LOG_info("PAD: can't open %s: %s\n", SDL_JoystickNameForIndex(index), SDL_GetError());
+        return;
+    }
+    ext[slot].id = id;
+    LOG_info("PAD: %s on slot %i (%s)\n", SDL_JoystickNameForIndex(index), slot, ext[slot].gc ? "mapped" : "generic layout");
+}
+
+static void ext_remove(SDL_JoystickID id, uint32_t tick) {
+    for (int i = 0; i < EXT_MAX; i++) {
+        if (!ext[i].joy || ext[i].id != id) continue;
+        LOG_info("PAD: slot %i unplugged\n", i);
+        for (int b = 0; b < BTN_ID_COUNT; b++)
+            if (ext[i].ui & (1 << b)) pad_set(b, 0, tick);
+        if (ext[i].gc) SDL_GameControllerClose(ext[i].gc);
+        else SDL_JoystickClose(ext[i].joy);
+        memset(&ext[i], 0, sizeof(ext[i]));
+    }
+}
+
+// the generic layout, for pads SDL has no mapping for: the usual order of
+// cheap USB pads; a line in gamecontrollerdb.txt fixes any other
+static const int ext_generic[12] = {
+    PAD_RETRO_B, PAD_RETRO_A, PAD_RETRO_Y, PAD_RETRO_X, PAD_RETRO_L, PAD_RETRO_R,
+    PAD_RETRO_L2, PAD_RETRO_R2, PAD_RETRO_SELECT, PAD_RETRO_START, PAD_RETRO_L3, PAD_RETRO_R3,
+};
+
+static void ext_read(int i) {
+    int b = 0;
+    int16_t* ax = ext[i].axes;
+    if (ext[i].gc) {
+        SDL_GameController* gc = ext[i].gc;
+        // SDL names buttons by position (A at the bottom); libretro by the
+        // SNES (B at the bottom)
+        static const struct { int sdl, retro; } map[] = {
+            {SDL_CONTROLLER_BUTTON_A, PAD_RETRO_B}, {SDL_CONTROLLER_BUTTON_B, PAD_RETRO_A},
+            {SDL_CONTROLLER_BUTTON_X, PAD_RETRO_Y}, {SDL_CONTROLLER_BUTTON_Y, PAD_RETRO_X},
+            {SDL_CONTROLLER_BUTTON_BACK, PAD_RETRO_SELECT}, {SDL_CONTROLLER_BUTTON_START, PAD_RETRO_START},
+            {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_RETRO_L}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_RETRO_R},
+            {SDL_CONTROLLER_BUTTON_LEFTSTICK, PAD_RETRO_L3}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, PAD_RETRO_R3},
+            {SDL_CONTROLLER_BUTTON_DPAD_UP, PAD_RETRO_UP}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, PAD_RETRO_DOWN},
+            {SDL_CONTROLLER_BUTTON_DPAD_LEFT, PAD_RETRO_LEFT}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, PAD_RETRO_RIGHT},
+        };
+        for (int k = 0; k < (int)(sizeof(map) / sizeof(map[0])); k++)
+            if (SDL_GameControllerGetButton(gc, map[k].sdl)) b |= 1 << map[k].retro;
+        if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_L2;
+        if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_R2;
+        ext[i].guide = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_GUIDE);
+        ax[0] = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+        ax[1] = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+        ax[2] = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX);
+        ax[3] = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
+    }
+    else {
+        SDL_Joystick* joy = ext[i].joy;
+        int n = SDL_JoystickNumButtons(joy);
+        for (int k = 0; k < n && k < 12; k++)
+            if (SDL_JoystickGetButton(joy, k)) b |= 1 << ext_generic[k];
+        ext[i].guide = n > 12 && SDL_JoystickGetButton(joy, 12);
+        if (SDL_JoystickNumHats(joy) > 0) {
+            Uint8 hat = SDL_JoystickGetHat(joy, 0);
+            if (hat & SDL_HAT_UP) b |= 1 << PAD_RETRO_UP;
+            if (hat & SDL_HAT_DOWN) b |= 1 << PAD_RETRO_DOWN;
+            if (hat & SDL_HAT_LEFT) b |= 1 << PAD_RETRO_LEFT;
+            if (hat & SDL_HAT_RIGHT) b |= 1 << PAD_RETRO_RIGHT;
+        }
+        int na = SDL_JoystickNumAxes(joy);
+        for (int k = 0; k < 4; k++) ax[k] = k < na ? SDL_JoystickGetAxis(joy, k) : 0;
+    }
+    // the left stick on the d-pad too, for games and menus that only read it
+    if (ax[0] < -EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_LEFT;
+    if (ax[0] > EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_RIGHT;
+    if (ax[1] < -EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_UP;
+    if (ax[1] > EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_DOWN;
+    ext[i].buttons = b;
+}
+
+// every pad's buttons into the PAD_* state: all of them with ext_ui, else
+// only MENU (its guide button)
+static void ext_toUI(uint32_t tick) {
+    for (int i = 0; i < EXT_MAX; i++) {
+        if (!ext[i].joy) continue;
+        int want = ext[i].guide ? 1 << BTN_ID_MENU : 0;
+        if (ext_ui)
+            for (int r = 0; r < 16; r++)
+                if (ext[i].buttons & (1 << r)) want |= 1 << ext_ui_ids[r];
+        int changed = want ^ ext[i].ui;
+        for (int id = 0; id < BTN_ID_COUNT; id++) {
+            if (!(changed & (1 << id))) continue;
+            // a button another external pad still holds stays down
+            int held = 0;
+            for (int j = 0; j < EXT_MAX; j++) if (j != i && (ext[j].ui & (1 << id))) held = 1;
+            if (!(want & (1 << id)) && held) continue;
+            pad_set(id, (want >> id) & 1, tick);
+        }
+        ext[i].ui = want;
+    }
+}
+
+static void ext_init(void) {
+    ext_ready = 1;
+    // hotplug without udevd: SDL watches /dev/input with inotify from 2.0.18 on
+    SDL_version v;
+    SDL_GetVersion(&v);
+    LOG_info("PAD: SDL %i.%i.%i, %i joysticks at start\n", v.major, v.minor, v.patch, SDL_NumJoysticks());
+    // pads already there (SDL also announces them, but a caller may have
+    // drained those events)
+    for (int i = 0; i < SDL_NumJoysticks(); i++) ext_add(i);
+}
+
+void PAD_setExternalFirst(int on) { ext_first = on ? 1 : 0; }
+void PAD_setExternalUI(int on) {
+    on = on ? 1 : 0;
+    if (on == ext_ui) return;
+    ext_ui = on;
+    ext_toUI(SDL_GetTicks()); // let go of what it held, or pick up what's held
+}
+int PAD_externalCount(void) {
+    int n = 0;
+    for (int i = 0; i < EXT_MAX; i++) if (ext[i].joy) n++;
+    return n;
+}
+static int ext_slot(int port) { // the pad slot playing on a port, -1 none
+    int slot = ext_first ? port : port - 1;
+    return slot >= 0 && slot < EXT_MAX && ext[slot].joy ? slot : -1;
+}
+int PAD_portButtons(int port) {
+    int slot = ext_slot(port);
+    return slot < 0 ? 0 : ext[slot].buttons;
+}
+int PAD_portAxis(int port, int stick, int axis) {
+    int slot = ext_slot(port);
+    if (slot < 0 || stick < 0 || stick > 1 || axis < 0 || axis > 1) return 0;
+    return ext[slot].axes[stick * 2 + axis];
+}
 void PAD_reset(void) {
     pad.just_pressed = BTN_NONE;
     pad.is_pressed = BTN_NONE;
@@ -1544,12 +1921,27 @@ void PAD_poll(void) {
         }
     }
     
+    if (!ext_ready) ext_init();
+
     // the actual poll
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         int btn = BTN_NONE;
         int pressed = 0; // 0=up,1=down
         int id = -1;
+        if (event.type==SDL_JOYDEVICEADDED) { ext_add(event.jdevice.which); continue; }
+        if (event.type==SDL_JOYDEVICEREMOVED) { ext_remove(event.jdevice.which, tick); continue; }
+        // raw joystick events are the built-in pad's: external pads are read
+        // below, through their mappings
+        // (only an open external pad's are skipped: anything else is taken as
+        // the built-in pad's, as before the USB host work)
+        if (event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP || event.type==SDL_KEYDOWN || event.type==SDL_KEYUP)
+            PLAT_inputDiag("event %#x which %i button/key %i (built-in %i)\n", event.type,
+                (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) ? -1 : (int)event.jbutton.which,
+                (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) ? (int)event.key.keysym.scancode : (int)event.jbutton.button, PLAT_internalJoystick());
+        if ((event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) && ext_owns(event.jbutton.which)) continue;
+        if (event.type==SDL_JOYHATMOTION && ext_owns(event.jhat.which)) continue;
+        if (event.type==SDL_JOYAXISMOTION && ext_owns(event.jaxis.which)) continue;
         if (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) {
             uint8_t code = event.key.keysym.scancode;
             pressed = event.type==SDL_KEYDOWN;
@@ -1676,6 +2068,9 @@ void PAD_poll(void) {
             pad.repeat_at[id]    = tick + PAD_REPEAT_DELAY;
         }
     }
+
+    for (int i = 0; i < EXT_MAX; i++) if (ext[i].joy) ext_read(i);
+    ext_toUI(tick);
 }
 
 int PAD_anyPressed(void)        { return pad.is_pressed!=BTN_NONE; }

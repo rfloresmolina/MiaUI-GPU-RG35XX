@@ -236,6 +236,7 @@ int SND_isVideoClocked(void); // 1 when vsync paces the emulator and audio is re
 void SND_setFrameRate(double frame_rate); // update the pacing rate in place, no audio restart
 void SND_setVideoSync(int enabled); // 0 = always pace by audio (exact core speed)
 void SND_quit(void);
+void SND_checkDevice(void); // once a frame: reopens the device when hdmid moves the audio (HDMI/codec)
 // Mixes a short two-note chime into the output. Non-blocking and callable from
 // any thread; synthesised in the audio callback, so it never adds work to the
 // emulation loop and never ducks the game audio.
@@ -252,6 +253,32 @@ int PAD_justReleased(int btn);
 int PAD_justRepeated(int btn);
 
 int PAD_tappedMenu(uint32_t now); // special case, returns 1 on release of BTN_MENU within 250ms if BTN_PLUS/BTN_MINUS haven't been pressed
+
+// External pads (USB, or anything that isn't the built-in pad): opened as
+// they come and go, through SDL's GameController mappings (SDL's own, plus
+// gamecontrollerdb.txt in USERDATA_PATH or SDCARD_PATH) or, for a pad SDL
+// doesn't know, a generic layout. Each gets a player in plug order: from
+// player 2 (port 1) by default, from player 1 with PAD_setExternalFirst(1),
+// where the built-in pad keeps driving player 1 too.
+// Their buttons also reach the PAD_* state above (menus, shortcuts) while
+// PAD_setExternalUI(1), the default; minarch turns that off in game, so a
+// player 2 pad doesn't press player 1's buttons, and keeps only its MENU.
+#define PAD_PORTS 4 // libretro ports 0-3
+// the bits of PAD_portButtons, as libretro's RETRO_DEVICE_ID_JOYPAD_*
+enum {
+    PAD_RETRO_B, PAD_RETRO_Y, PAD_RETRO_SELECT, PAD_RETRO_START,
+    PAD_RETRO_UP, PAD_RETRO_DOWN, PAD_RETRO_LEFT, PAD_RETRO_RIGHT,
+    PAD_RETRO_A, PAD_RETRO_X, PAD_RETRO_L, PAD_RETRO_R,
+    PAD_RETRO_L2, PAD_RETRO_R2, PAD_RETRO_L3, PAD_RETRO_R3,
+};
+void PAD_setExternalFirst(int on);
+void PAD_setExternalUI(int on);
+int PAD_externalCount(void);
+int PAD_portButtons(int port); // the external pads' buttons on that port, PAD_RETRO_* bits
+int PAD_portAxis(int port, int stick, int axis); // libretro analog: stick 0 left / 1 right, axis 0 x / 1 y; -32768..32767
+int PLAT_internalJoystick(void); // the built-in pad's SDL instance id, -1 if it isn't a joystick
+int PLAT_isExternalJoystick(int device_index); // USB or Bluetooth
+void PLAT_inputDiag(const char* fmt, ...); // /userdata/Profile/input-diag-<program>.txt, capped
 
 ///////////////////////////////
 

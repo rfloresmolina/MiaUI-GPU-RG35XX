@@ -196,9 +196,18 @@ void SetRASound(int value) { settings->ra_sound = value; }
 int GetRANotify(void) { return settings->ra_notify; }
 void SetRANotify(int value) { settings->ra_notify = value; }
 
+// The cable state comes straight from the kernel's switch: keymon doesn't
+// need to track it, and readers see a plug the moment the driver does.
+// hdmid (skeleton/SYSTEM/usr/bin/hdmid.sh) does the mirroring and audio routing.
+#define HDMI_STATE_PATH "/sys/class/switch/hdmi/state"
 int GetHDMI(void) {
-    return 0;
+    int fd = open(HDMI_STATE_PATH, O_RDONLY);
+    if (fd<0) return 0;
+    char c = '0';
+    read(fd, &c, 1);
+    close(fd);
+    return c=='1';
 }
 void SetHDMI(int value) {
-    // buh
+    // nothing to store: the state is read from sysfs
 }
