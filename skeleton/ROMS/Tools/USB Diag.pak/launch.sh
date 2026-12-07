@@ -138,6 +138,9 @@ for s in btusb_probe download_patch hci_register_dev hidp_connection_add rfcomm_
 done
 echo "-- wifi .ko next to the system:"
 find "$R/" -xdev \( -name '8188eu.ko' -o -name '8723bu.ko' -o -name '8192cu.ko' -o -name 'rt2800usb.ko' -o -name 'btusb.ko' \) 2>/dev/null | head
+echo "-- USB input .ko (MiaUI 3 builds them as modules) and what is loaded:"
+find "$R/" -xdev \( -name 'hid.ko' -o -name 'usbhid.ko' -o -name 'hid-generic.ko' -o -name 'xpad.ko' -o -name 'joydev.ko' -o -name 'ff-memless.ko' \) 2>/dev/null | head
+for m in hid usbhid hid_generic xpad joydev cfg80211 mac80211; do [ -d "$R/sys/module/$m" ] && echo "  $m: loaded or built in" || echo "  $m: no"; done
 
 sec "4d. SDL2 (pads plugged after start: inotify, since udevd is not running)"
 for l in "$R"/usr/lib/libSDL2* "$R"/lib/libSDL2*; do

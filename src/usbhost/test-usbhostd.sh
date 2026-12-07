@@ -152,6 +152,29 @@ mkdir -p "$T/sys/class/net/wlan1/wireless"; ln -s "$T/sys/devices/xhci/usb1/1-6/
 USBHOST_WIFI_CONF=$T/none USBHOST_WPA_CONF=$T/none sh "$D" once
 check "wifi: no network set, said so" 'wlan1: WiFi, but no network set' "$T/tmp/usbhostd.log"
 
+# 14b. MiaUI 3: a HID pad, its drivers as modules (hid, usbhid, hid-generic)
+dev 1-9 0079 0006 03 "Generic USB Joystick"
+: > "$T/mods/hid.ko"; : > "$T/mods/usbhid.ko"; : > "$T/mods/hid-generic.ko"; : > "$T/mods/joydev.ko"
+sh "$D" once
+check "hid: hid loaded" 'insmod .*/hid.ko' "$T/tmp/usbhostd.log"
+check "hid: usbhid loaded" 'insmod .*/usbhid.ko' "$T/tmp/usbhostd.log"
+check "hid: hid-generic loaded" 'insmod .*/hid-generic.ko' "$T/tmp/usbhostd.log"
+check "hid: joydev loaded" 'insmod .*/joydev.ko' "$T/tmp/usbhostd.log"
+[ "$(grep -n 'insmod .*/hid.ko' "$T/tmp/usbhostd.log" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'insmod .*/usbhid.ko' "$T/tmp/usbhostd.log" | head -n 1 | cut -d: -f1)" ] \
+	&& echo "ok   hid: hid before usbhid" || { echo "FAIL hid: hid before usbhid"; fail=1; }
+rm "$T/sys/bus/usb/devices/1-9"
+sh "$D" once
+
+# 14c. MiaUI 3: an XInput pad with xpad as a module, not loaded yet
+dev 2-1 045e 028e ff "Controller"
+echo 5d > "$T/sys/devices/xhci/usb1/2-1/2-1:1.0/bInterfaceSubClass"
+echo 01 > "$T/sys/devices/xhci/usb1/2-1/2-1:1.0/bInterfaceProtocol"
+: > "$T/mods/xpad.ko"
+sh "$D" once
+check "xinput: xpad module loaded" 'insmod .*/xpad.ko' "$T/tmp/usbhostd.log"
+rm "$T/sys/bus/usb/devices/2-1"
+sh "$D" once
+
 # 15. an XInput pad from a maker xpad does not list (8BitDo receiver, X mode)
 mkdir -p "$T/sys/bus/usb/drivers/xpad"
 dev 1-7 2dc8 3106 ff "8BitDo Receiver"

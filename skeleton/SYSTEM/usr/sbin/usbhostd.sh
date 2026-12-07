@@ -185,9 +185,30 @@ load_driver() {
 	load_ko "$f"
 }
 
+# ---- input drivers ---------------------------------------------------------
+#
+# MiaUI 3's kernel has the USB input drivers as modules (hid, usbhid,
+# hid-generic, xpad, joydev); the stock kernel had them built in. They are
+# loaded when the first pad shows up: built in, they count as loaded.
+
+load_mods() { # load_mods <module>...: each one, after what it depends on
+	r=0
+	for m in "$@"; do
+		loaded "$(echo "$m" | tr - _)" && continue
+		f=$(findmod "$m" || findmod "$(echo "$m" | tr - _)") || { log "  $m.ko not found in: $MODDIRS"; r=1; continue; }
+		( load_ko "$f" ) || r=1
+	done
+	return $r
+}
+load_hid() {
+	load_mods hid usbhid hid-generic || return 1
+	# /dev/input/js* too, for the ports that read those; SDL needs only event*
+	loaded joydev || { f=$(findmod joydev) && ( load_ko "$f" ); } || :
+}
+
 # ---- XInput pads ----------------------------------------------------------
 #
-# xpad (built in) takes Xbox 360 pads only from the makers it lists. Others
+# xpad takes Xbox 360 pads only from the makers it lists. Others
 # (8BitDo receivers in X mode, 360 wireless clones, newer PowerA...) carry
 # the same interface (class ff, subclass 5d, protocol 01 wired / 81 wireless):
 # xpad is given their vid:pid, then lets go of the device's other interfaces
@@ -599,6 +620,7 @@ handle() { # a device just seen
 	name=$(echo "$(attr "$d" manufacturer) $(attr "$d" product)" | sed 's/^ *//;s/ *$//')
 	log "plugged: $1 $(attr "$d" idVendor):$(attr "$d" idProduct) classes [$cls] \"$name\" (${d##*/}, $(attr "$d" speed) Mb/s, $(attr "$d" bMaxPower))"
 	if [ -n "$(xinput_ifaces "$1")" ]; then
+		[ -d "$SYS/bus/usb/drivers/xpad" ] || load_mods xpad
 		xpad_bind "$1"
 		return
 	fi
@@ -606,7 +628,7 @@ handle() { # a device just seen
 		case $c in
 			08) mount_storage "$1";;
 			01) load_usb_audio;;
-			03) log "  HID: the kernel's own driver (pads: /dev/input/js*, event*)";;
+			03) load_hid && log "  HID: the kernel's own driver (pads: /dev/input/event*)";;
 			02|0a) log "  CDC: cdc-acm is built in (/dev/ttyACM*)";;
 			09) ;;
 			e0) log "  Bluetooth: no Bluetooth stack on MiaUI (pads: use a 2.4 GHz USB receiver)";;

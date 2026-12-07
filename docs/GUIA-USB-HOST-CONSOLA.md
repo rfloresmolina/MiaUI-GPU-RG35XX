@@ -81,6 +81,14 @@ cd src/minarch && make PLATFORM=rg35xx
 - `src/minui/makefile` ya incluye `keyboard.c`. Si usas otro makefile o script, agrégalo.
 - `minarch` necesita `libretro-common` y `rcheevos`, como siempre (`make libretro-common rcheevos` la primera vez).
 
+`libmsettings` (HDMI) se compila igual: `cd src/libmsettings && make`, o con `release/cross-build.sh msettings`.
+
+**Sin el toolchain de buildroot:** `release/cross-build.sh` compila `minui`, `minarch` y `libmsettings` con el `gcc-arm-linux-gnueabihf` de Ubuntu contra las librerías de la imagen. `DEV` debe ser el rootfs (partición 2) **de la imagen v3.0.0** extraído, no el de la 2.1.0: los binarios enlazan con las librerías de la imagen que corre la consola. Luego `release/build-usb-update.sh` arma dos paks para el Updater: **"Actualizar MiaUI USB.pak"** (todo lo de esta rama, con HDMI si incluyes `libmsettings.so`) y **"Volver a MiaUI 3.0.0.pak"** (deja los archivos oficiales). Es una alternativa a la instalación por ADB del paso 3.
+
+```bash
+BASE=3.0.0 release/build-usb-update.sh release/out /ruta/al/rootfs-v3 release/paks
+```
+
 `wpa_supplicant` y `wpa_cli` ya vienen compilados en el repo: binarios estáticos ARMv7, compilados con `src/wifi/build-wpa_supplicant.sh`. No hay que compilarlos.
 
 ---
@@ -210,7 +218,8 @@ Para todo lo que sigue, el puerto va en **Sólo carga** y el log se ve en `/tmp/
 1. Entra a un juego con el mando ya conectado. El mando debe ser el **jugador 2** y la consola el jugador 1.
 2. En el menú del juego: **Opciones → Generales → Mandos USB → Jugador 1**, para usar el mando como jugador 1 (para la TV).
 3. El botón **Guide/Home** del mando abre el menú de minarch. Los botones del mando también manejan los menús.
-4. **Conexión en caliente:** desconecta y reconecta el mando *con el juego abierto*.
+4. **Drivers en la v3:** el kernel de la v3 trae los drivers de mandos USB como módulos aparte (`hid`, `usbhid`, `hid-generic`, `xpad`, `joydev`). `usbhostd` los carga al conectar el primer mando; en el log debe salir `insmod .../usbhid.ko` (o `xpad.ko` con un mando tipo Xbox). Si dice `usbhid.ko not found`, la imagen no trae esos módulos: compílalos (paso 6). USB Diag, sección 4c, lista cuáles están y cuáles se cargaron.
+5. **Conexión en caliente:** desconecta y reconecta el mando *con el juego abierto*.
    - Si no vuelve a funcionar, el SDL2 de la imagen es anterior a 2.0.18 (no detecta mandos sin udev).
    - El log de minui/minarch dice `PAD: SDL x.y.z` al iniciar, y USB Diag lo muestra en la sección 4d. Pásame ese dato.
 5. Si un botón está mal asignado: falta la línea del mando en `gamecontrollerdb.txt`. Va en `/userdata/` o en la raíz de la SD; las líneas salen del gamecontrollerdb de la comunidad.
@@ -295,23 +304,22 @@ El teclado de Colecciones ahora es compartido (`keyboard.c`). Crea una colecció
 
 ## 6. Compilar los módulos del kernel (si la imagen no los trae)
 
-Solo si USB Diag muestra que faltan `8188eu.ko`, `8723bu.ko` o los de `snd-usb-audio`. En el PC:
+Solo si USB Diag (sección 4c) muestra que faltan módulos: los de mandos (`hid.ko`, `usbhid.ko`, `hid-generic.ko`, `xpad.ko`, `joydev.ko`), los de WiFi (`8188eu.ko`, `8723bu.ko`, más `cfg80211.ko` y `mac80211.ko`) o los de `snd-usb-audio`. En el PC:
 
 ```bash
 cd src/kernel-rg35xx && ./build.sh
 ```
 
-- Necesita el tarball de **Linaro GCC 4.9.4** y Docker, como en `TEST_BOOT.md`.
+- Necesita el tarball de **Linaro GCC 4.9.4** y Docker (ver `src/kernel-rg35xx/README.md`).
 - Los `.ko` quedan en `build/out`:
 
 ```bash
-find src/kernel-rg35xx/build/out -name '8188eu.ko' -o -name '8723bu.ko' -o -name 'snd-usb*.ko' -o -name 'snd-rawmidi.ko' -o -name 'snd-hwdep.ko'
+find src/kernel-rg35xx/build/out -name '*.ko' | grep -E '/(hid|usbhid|hid-generic|xpad|joydev|ff-memless|8188eu|8723bu|cfg80211|mac80211|snd-[a-z-]*)\.ko$'
 ```
 
 - Cópialos a `/userdata/Profile/modules/` en la SD. `usbhostd` los carga solo, por el ID del dispositivo.
-- Según `TEST_BOOT.md`, los módulos de ese kernel tienen el mismo formato (vermagic y `struct module`) que el kernel original, así que también cargan en la consola sin cambiar el kernel. Si `insmod` dice `Invalid module format` o `Unknown symbol`, pásame `dmesg | tail`.
-
-El **parche 0027** (umbral del cargador de 4300 a 3800 mV) solo aplica si arrancas el kernel compilado desde el repo (`TEST_BOOT.md`). Es independiente de todo lo demás.
+- Según las notas de la v3, su kernel es el que se compila desde `src/kernel-rg35xx` (con `config/rg35xx.config`), así que sus módulos deberían encajar con el kernel de la consola. Si `insmod` dice `Invalid module format` o `Unknown symbol`, pásame `dmesg | tail`.
+- `build.sh` aplica también el **parche 0027** (umbral del cargador de 4300 a 3800 mV), que no está en la v3 oficial. No cambia los módulos: solo importa si instalas el `uImage-rg35xx` resultante (ver `src/kernel-rg35xx/README.md`, con respaldo del kernel oficial).
 
 ---
 

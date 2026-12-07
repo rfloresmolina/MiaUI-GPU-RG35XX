@@ -204,7 +204,7 @@ int GetHDMI(void) {
     int fd = open(HDMI_STATE_PATH, O_RDONLY);
     if (fd<0) return 0;
     char c = '0';
-    read(fd, &c, 1);
+    if (read(fd, &c, 1) != 1) c = '0';
     close(fd);
     return c=='1';
 }

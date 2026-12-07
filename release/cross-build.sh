@@ -1,11 +1,12 @@
 #!/bin/sh
 # Cross-builds minui.elf and minarch.elf with Ubuntu's gcc-arm-linux-gnueabihf, linking against
-# the libraries of the MiaUI 2.1.0 image (its rootfs extracted to DEV) instead of the buildroot SDK.
+# the libraries of the official MiaUI image the console runs (3.0.0 now; its rootfs extracted to DEV) instead of
+# the buildroot SDK. Build against the same image you install on: minui/minarch link to its libraries.
 # H: SDL2 2.28.4 / SDL2_image / SDL2_ttf, Khronos EGL+GLES and zlib headers. libm comes from DEV so that
-# fmod binds to GLIBC_2.4 (the device has glibc 2.37). Usage: DEV=... H=... OUT=... cross-build.sh [minui|minarch|all]
+# fmod binds to GLIBC_2.4 (the device has glibc 2.37). Usage: DEV=... H=... OUT=... cross-build.sh [minui|minarch|msettings|all]
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-DEV=${DEV:?rootfs of the 2.1.0 image}
+DEV=${DEV:?rootfs of the MiaUI image}
 H=${H:?headers}
 OUT=${OUT:-$REPO/release/out}; mkdir -p $OUT
 CC=arm-linux-gnueabihf-gcc
@@ -18,6 +19,11 @@ if [ $what = all -o $what = minui ]; then
 cd $REPO/src/minui
 $CC minui.c nekobit.c nekobit_ui.c quickmenu.c collections.c keyboard.c ../common/utils.c ../common/api.c ../common/i18n.c ../platform/platform.c \
   -o $OUT/minui.elf $ARCH -fomit-frame-pointer -I. $INC -DPLATFORM=\"rg35xx\" -DUSE_SDL2 -std=gnu99 -Os $LIB -ldl $LIBS
+fi
+if [ $what = all -o $what = msettings ]; then
+# HDMI: GetHDMI() reads the cable switch (hdmid.sh does the rest)
+cd $REPO/src/libmsettings
+$CC -shared -fpic msettings.c -o $OUT/libmsettings.so $ARCH -Os -Wall -I. -ldl -lrt -s
 fi
 if [ $what = all -o $what = minarch ]; then
 cd $REPO/src/minarch
