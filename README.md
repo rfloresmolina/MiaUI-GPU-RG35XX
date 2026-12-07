@@ -1,5 +1,7 @@
 # 🐱 MiaUI - MinUI + Koriki Hybrid for RG35XX (Old Model / OG)
 
+> **Fork de [miaui-cfw/MiaUI-GPU-RG35XX](https://github.com/miaui-cfw/MiaUI-GPU-RG35XX)** sobre MiaUI v3.0.0, con **modo host USB** (mandos, pendrives, Ethernet, WiFi, MIDI) y **salida HDMI**. Qué agrega, ramas y guías: [docs/README.md](docs/README.md). En pruebas: todavía no probado en la consola.
+
 MiaUI is the culmination of over 2 years of (interrupted) passionate development.
 
 This custom firmware was born from a simple goal: to bring the absolute best of [MinUI](https://github.com/shauninman/MinUI-Legacy-RG35XX) (its elegant, distraction-free interface) and [Koriki / Batocera](https://github.com/rg35xx-cfw/Koriki) (its raw hardware power) into a single distribution for the RG35XX legacy models.
