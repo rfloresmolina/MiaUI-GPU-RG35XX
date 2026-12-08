@@ -2029,6 +2029,27 @@ void PAD_poll(void) {
             else if (code==CODE_MINUS)        { btn = BTN_MINUS;         id = BTN_ID_MINUS; }
             else if (code==CODE_POWER)        { btn = BTN_POWER;         id = BTN_ID_POWER; }
             else if (code==CODE_POWEROFF)    { btn = BTN_POWEROFF;    id = BTN_ID_POWEROFF; }
+// [mod keyboard]
+            // a USB keyboard's usual keys (the codes above are the board's own)
+            else switch (event.key.keysym.scancode) {
+                case SDL_SCANCODE_UP:        btn = BTN_UP;     id = BTN_ID_UP;     break;
+                case SDL_SCANCODE_DOWN:      btn = BTN_DOWN;   id = BTN_ID_DOWN;   break;
+                case SDL_SCANCODE_LEFT:      btn = BTN_LEFT;   id = BTN_ID_LEFT;   break;
+                case SDL_SCANCODE_RIGHT:     btn = BTN_RIGHT;  id = BTN_ID_RIGHT;  break;
+                case SDL_SCANCODE_RETURN:
+                case SDL_SCANCODE_KP_ENTER:  btn = BTN_A;      id = BTN_ID_A;      break;
+                case SDL_SCANCODE_ESCAPE:
+                case SDL_SCANCODE_BACKSPACE: btn = BTN_B;      id = BTN_ID_B;      break;
+                case SDL_SCANCODE_SPACE:     btn = BTN_SELECT; id = BTN_ID_SELECT; break;
+                case SDL_SCANCODE_TAB:
+                case SDL_SCANCODE_LSHIFT:
+                case SDL_SCANCODE_RSHIFT:    btn = BTN_START;  id = BTN_ID_START;  break;
+                case SDL_SCANCODE_PAGEUP:    btn = BTN_L1;     id = BTN_ID_L1;     break;
+                case SDL_SCANCODE_PAGEDOWN:  btn = BTN_R1;     id = BTN_ID_R1;     break;
+                case SDL_SCANCODE_F1:        btn = BTN_MENU;   id = BTN_ID_MENU;   break;
+                default: break;
+            }
+// [end]
         }
         else if (event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) {
             uint8_t joy = event.jbutton.button;
