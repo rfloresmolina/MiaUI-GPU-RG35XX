@@ -175,6 +175,30 @@ check "xinput: xpad module loaded" 'insmod .*/xpad.ko' "$T/tmp/usbhostd.log"
 rm "$T/sys/bus/usb/devices/2-1"
 sh "$D" once
 
+# 14d. an exFAT stick: its signature read, exfat.ko loaded for it; then a
+# card reader with no card (size 0): said so, nothing mounted
+dev 1-8 0781 5581 08 "Ultra"
+b8=$T/sys/devices/xhci/usb1/1-8/1-8:1.0/host1/target1:0:0/1:0:0:0/block/sdc
+mkdir -p "$b8/sdc1"; ln -s "$T/sys/devices/xhci/usb1/1-8/1-8:1.0/host1/target1:0:0/1:0:0:0" "$b8/device"
+echo 8:33 > "$b8/sdc1/dev"; echo 1000 > "$b8/size"; ln -s "$b8" "$T/sys/block/sdc"
+printf '\353\166\220EXFAT   ' > "$T/dev/sdc1"
+: > "$T/mods/exfat.ko"
+sh "$D" once
+check "exfat: signature read" 'sdc1: exfat' "$T/tmp/usbhostd.log"
+check "exfat: its module loaded" 'insmod .*/exfat.ko' "$T/tmp/usbhostd.log"
+check "exfat: mounted as exfat" "mount -t exfat .* $T/tmp/usb/sdc1" "$T/tmp/usbhostd.log"
+rm "$T/sys/bus/usb/devices/1-8" "$T/sys/block/sdc"
+sh "$D" once
+dev 1-10 05e3 0751 08 "USB Storage"
+b10=$T/sys/devices/xhci/usb1/1-10/1-10:1.0/host2/target2:0:0/2:0:0:0/block/sdd
+mkdir -p "$b10"; ln -s "$T/sys/devices/xhci/usb1/1-10/1-10:1.0/host2/target2:0:0/2:0:0:0" "$b10/device"
+echo 8:48 > "$b10/dev"; echo 0 > "$b10/size"; ln -s "$b10" "$T/sys/block/sdd"
+sh "$D" once
+check "card reader: no medium said" 'sdd: no medium' "$T/tmp/usbhostd.log"
+grep -q "mount -t .*/sdd" "$T/tmp/usbhostd.log" && { echo "FAIL card reader: a mount tried"; fail=1; } || echo "ok   card reader: no mount tried"
+rm "$T/sys/bus/usb/devices/1-10" "$T/sys/block/sdd"
+sh "$D" once
+
 # 15. an XInput pad from a maker xpad does not list (8BitDo receiver, X mode)
 mkdir -p "$T/sys/bus/usb/drivers/xpad"
 dev 1-7 2dc8 3106 ff "8BitDo Receiver"

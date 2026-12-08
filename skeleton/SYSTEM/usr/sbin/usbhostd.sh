@@ -61,6 +61,7 @@
 
 SYS=${USBHOST_SYS:-/sys}
 DEV=${USBHOST_DEV:-/dev}
+PROC=${USBHOST_PROC:-/proc}
 TMP=${USBHOST_TMP:-/tmp}
 DRY=${USBHOST_DRY:-0}
 KICK=${USBHOST_KICK:-1}
@@ -270,12 +271,28 @@ devnode() { # /dev/<name>, made from sysfs's major:minor if devtmpfs lacks it
 	[ -n "$mm" ] && act mknod "$n" b "${mm%%:*}" "${mm##*:}"
 	echo "$n"
 }
+fs_sig() { # what the boot sector says: exfat, ntfs, vfat, or nothing
+	at() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | od -A n -c 2>/dev/null | tr -d ' \n'; }
+	case $(at "$1" 3 8) in EXFAT*) echo exfat; return;; NTFS*) echo ntfs; return;; esac
+	case $(at "$1" 54 5)$(at "$1" 82 5) in *FAT*) echo vfat;; esac
+}
+has_fs() { grep -q "[[:space:]]$1\$" "$PROC/filesystems" 2>/dev/null; }
 mount_part() {
 	dir=$MNT/$1
 	grep -q " $dir " /proc/mounts 2>/dev/null && return 0
 	node=$(devnode "$1")
+	# the kernel's own drivers first; exFAT and NTFS may be modules ($MODDIRS)
+	sig=$(fs_sig "$node")
+	[ -n "$sig" ] && log "  $1: $sig"
+	case $sig in exfat|ntfs) has_fs "$sig" || load_mods "$sig" || :;; esac
 	act mkdir -p "$dir"
-	for fs in vfat exfat ntfs; do
+	tried=
+	for fs in $sig vfat exfat ntfs; do # what the boot sector says first
+		case " $tried " in *" $fs "*) continue;; esac
+		tried="$tried $fs"
+		# a driver this kernel has: the others can't mount anything (and only
+		# add "No such device" to the log)
+		has_fs $fs || [ "$DRY" = 1 ] || continue
 		case $fs in
 			vfat) opt=rw,noatime,utf8,shortname=mixed;;
 			exfat) opt=rw,noatime;;
@@ -287,11 +304,14 @@ mount_part() {
 			return 0
 		fi
 	done
-	log "  $1: no filesystem we know (vfat, exfat, ntfs)"
+	case $sig in
+		exfat|ntfs) log "  $1 is $sig and this kernel has no $sig driver ($sig.ko not in: $MODDIRS): FAT32 always works";;
+		*) log "  $1: no filesystem we know (vfat, exfat, ntfs)";;
+	esac
 	act rmdir "$dir"
 	return 1
 }
-mount_storage() { # waits a little for the SCSI disk to show up
+mount_storage() { # waits a little for the SCSI disk, and its partitions, to show up
 	t=0
 	while [ $t -lt 10 ]; do
 		disks=$(disks_of "$1")
@@ -300,6 +320,14 @@ mount_storage() { # waits a little for the SCSI disk to show up
 	done
 	[ -z "$disks" ] && { log "  no block device appeared for $1"; return 1; }
 	for d in $disks; do
+		# the partition table is read a moment after the disk appears: a disk
+		# with no partitions yet gets 3 s more before it is taken as a whole
+		t=0
+		while [ "$(parts_of "$d")" = "$d" ] && [ $t -lt 3 ] && [ "$DRY" != 1 ]; do sleep 1; t=$((t + 1)); done
+		if [ "$(cat "$SYS/block/$d/size" 2>/dev/null || echo 1)" = 0 ]; then
+			log "  $d: no medium (a card reader with no card?)"
+			continue
+		fi
 		for p in $(parts_of "$d"); do mount_part "$p"; done
 	done
 }

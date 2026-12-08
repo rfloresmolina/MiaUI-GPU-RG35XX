@@ -23,7 +23,9 @@
     },
     "pads": {
       "title": "USB pads: players 2-4 (or 1-3), hot-plugged, in menus; input drivers loaded by usbhostd",
-      "deps": ["usbhost"],
+      "deps": [
+        "usbhost"
+      ],
       "files": []
     },
     "keyboard": {
@@ -38,7 +40,10 @@
     },
     "wifi": {
       "title": "USB WiFi: dongle drivers by id, wpa_supplicant, network picked in the Quick Menu",
-      "deps": ["usbhost", "keyboard"],
+      "deps": [
+        "usbhost",
+        "keyboard"
+      ],
       "files": [
         "skeleton/SYSTEM/usr/sbin/wpa_supplicant",
         "skeleton/SYSTEM/usr/sbin/wpa_cli",
@@ -71,7 +76,8 @@
         "src/hdmi-update/makepak.sh",
         "src/hdmi-update/restore.sh",
         "fork/split.py",
-        "fork/modules.json"
+        "fork/modules.json",
+        ".github/workflows/paks-consola.yml"
       ]
     }
   }

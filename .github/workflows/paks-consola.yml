@@ -18,7 +18,51 @@ permissions:
   contents: read
 
 jobs:
+  modulos:
+    # The drivers the official image doesn't ship (MiaUI 3 builds them as
+    # modules): built from src/kernel-rg35xx with the kernel's own compiler and
+    # config, so they load on it (no MODVERSIONS: the vermagic must match).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linaro GCC 4.9.4 y fuente del kernel
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bc lzop u-boot-tools
+          TC=gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf
+          curl -sSfL https://releases.linaro.org/components/toolchain/binaries/4.9-2017.01/arm-linux-gnueabihf/$TC.tar.xz | tar -xJ -C $HOME
+          echo "CROSS=$HOME/$TC/bin/arm-linux-gnueabihf-" >> $GITHUB_ENV
+          COMMIT=81cc77b59250341b9abe90ed4188cde7b7aa1eeb
+          curl -sSfL https://github.com/rg35xx-cfw/s500_kernel/archive/$COMMIT.tar.gz | tar -xz -C $HOME
+          K=$HOME/s500_kernel-$COMMIT; echo "K=$K" >> $GITHUB_ENV
+          cd $K && git init -q && git add -A && git -c user.name=b -c user.email=b@l commit -q -m pristine
+          # the image's kernel: 0001-0026 (0027 is this fork's, and only touches built-in code)
+          git -c user.name=b -c user.email=b@l am -q --keep-cr $(ls $GITHUB_WORKSPACE/src/kernel-rg35xx/patches/*.patch | grep -v /0027-)
+      - name: Compilar los módulos
+        run: |
+          mkdir -p $HOME/out
+          cp src/kernel-rg35xx/config/rg35xx.config $HOME/out/.config
+          # NTFS (read-only) too, as a module: the image's kernel has none
+          echo CONFIG_NTFS_FS=m >> $HOME/out/.config
+          X="ARCH=arm CROSS_COMPILE=$CROSS O=$HOME/out HOSTCFLAGS=-fcommon KBUILD_BUILD_USER=koriki KBUILD_BUILD_HOST=rg35xx-test"
+          cd $K
+          make $X olddefconfig >/dev/null
+          make $X -j$(nproc) modules 2>&1 | grep -E "error|Error|  LD \[M\]" || true
+          # exFAT: a bool in the image's kernel (off); the vendor driver as a module, if it builds so
+          make $X -j$(nproc) M=fs/exfat CONFIG_EXFAT_FS=m modules 2>&1 | tail -5 || true
+          mkdir -p $GITHUB_WORKSPACE/modulos
+          find $HOME/out -name '*.ko' -exec cp {} $GITHUB_WORKSPACE/modulos/ \;
+          find $K/fs/exfat $HOME/out/fs/exfat -name '*.ko' -exec cp {} $GITHUB_WORKSPACE/modulos/ \; 2>/dev/null || true
+          ${CROSS}strip --strip-debug $GITHUB_WORKSPACE/modulos/*.ko
+          cd $GITHUB_WORKSPACE/modulos && ls -la
+          for m in *.ko; do printf '%s: ' $m; ${CROSS}objcopy -O binary -j .modinfo $m /dev/stdout | tr '\0' '\n' | grep vermagic; done
+          for m in hid usbhid hid-generic xpad joydev cfg80211 mac80211 snd-usb-audio; do [ -f $m.ko ] || { echo "falta $m.ko"; exit 1; }; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modulos
+          path: modulos
+
   paks:
+    needs: modulos
     runs-on: ubuntu-24.04
     env:
       BASE: ${{ inputs.base || '3.0.0' }}
@@ -84,6 +128,11 @@ jobs:
 
       - name: Compilar minui, minarch y libmsettings
         run: DEV=$PWD/rootfs H=$PWD/h OUT=$PWD/elf sh release/cross-build.sh all
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: modulos
+          path: elf/modules
 
       - name: Armar los paks
         run: |

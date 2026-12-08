@@ -6,7 +6,7 @@
 #   "Volver a MiaUI $BASE.pak"  puts the official files back and removes the new ones
 #
 #   [BASE=3.0.0] build-usb-update.sh ELF_DIR ROOTFS OUT_DIR
-# ELF_DIR: minui.elf, minarch.elf (and libmsettings.so) built from this branch
+# ELF_DIR: minui.elf, minarch.elf (and libmsettings.so, modules/*.ko) built from this branch
 #          against the same image (cross-build.sh).
 # ROOTFS:  the rootfs (partition 2) of miau_rg35xx_v$BASE-PUBLIC-RELEASE-*.img, extracted.
 set -e
@@ -34,6 +34,11 @@ f() { printf ' {"src": "%s", "p": "%s", "m": %s, "u": %s, "g": %s},\n' "$1" "$2"
 		f "$SK/SYSTEM/etc/init.d/S08hdmi"  /etc/init.d/S08hdmi      493 0 0
 	fi
 	f "$SK/ROMS/Tools/USB Diag.pak/launch.sh" "$DIAG/launch.sh" 493 1000 100
+	# the drivers the image lacks (MiaUI 3 builds them as modules): ELF_DIR/modules/*.ko,
+	# built with the image's kernel (.github/workflows/paks-consola.yml); usbhostd finds them here
+	for k in "$ELF"/modules/*.ko; do
+		[ -f "$k" ] && f "$k" "/lib/modules/3.10.37/${k##*/}" 420 0 0 || :
+	done
 } > $T/files
 { echo '{"files": ['; sed '$ s/,$//' $T/files; echo '],'
   printf ' "dirs": [{"p": "%s", "m": 511, "u": 1000, "g": 100}]}\n' "$DIAG"; } > $T/install.json
