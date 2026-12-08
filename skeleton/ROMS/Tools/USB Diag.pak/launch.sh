@@ -182,8 +182,11 @@ sec "11. usbhostd: state, its log, the network it set up"
 run cat "$R/tmp/usbhost.state"
 echo "-- /tmp/usbhostd.log (last 150 lines):"
 tail -n 150 "$R/tmp/usbhostd.log" 2>&1
-echo "-- WiFi and DHCP processes:"
-ps 2>/dev/null | grep -E 'wpa_supplicant|udhcpc|usbhostd' | grep -v grep
+echo "-- usbhostd, WiFi and DHCP processes (from /proc: busybox may have no ps):"
+for p in "$R"/proc/[0-9]*; do
+	c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+	case $c in *usbhostd*|*wpa_supplicant*|*udhcpc*) echo "${p##*/}: $c";; esac
+done
 for f in "$R"/tmp/wifi.*; do [ -f "$f" ] && echo "${f##*/}: $(cat "$f")"; done
 [ -f "$R/tmp/wifi-scan" ] && { echo "-- last scan:"; cat "$R/tmp/wifi-scan"; }
 for c in wpa_cli /usr/sbin/wpa_cli; do

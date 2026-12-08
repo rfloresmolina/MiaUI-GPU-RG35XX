@@ -736,11 +736,17 @@ run)
 	# stopped (shutdown, S09usbhost restart): no wpa_supplicant or udhcpc left
 	# behind for the next one to start again
 	trap 'umount_gone all; net_gone all; write_state; log stop; exit 0' INT TERM
+	# started from an init script: the end of that session (HUP) or a closed
+	# console (PIPE) must not end it. Logged, to see whether that happens.
+	trap 'log "SIGHUP ignored"' HUP
+	trap 'log "SIGPIPE ignored"' PIPE
+	exec </dev/null >>"$LOG" 2>&1
 	n=0
 	while :; do
 		pass
 		# a DHCP lease arrives after the plug: the state's IP follows it
 		n=$((n + 1)); [ $((n % 5)) = 0 ] && [ -s "$STATE.net" ] && write_state
+		[ $((n % 300)) = 0 ] && log "alive (pid $$)" # every 5 min, so a stop shows in the log
 		sleep 1
 	done
 	;;
