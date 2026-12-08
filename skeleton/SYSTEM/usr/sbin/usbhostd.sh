@@ -636,8 +636,9 @@ net $i"
 	done < "$STATE.net"
 	printf '%s\n' "$keep" | sed '/^$/d' > "$STATE.net"
 }
-ip_of() { # an interface's IPv4 address, if it has one
-	ifconfig "$1" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -n 1
+ip_of() { # an interface's IPv4 address, if it has one: busybox's ifconfig
+	# says "inet addr:1.2.3.4", net-tools' (MiaUI 3's) "inet 1.2.3.4  netmask"
+	ifconfig "$1" 2>/dev/null | sed -n 's/.*inet \(addr:\)\{0,1\}\([0-9.]*\).*/\2/p' | head -n 1
 }
 
 # udhcpc's hook: this script, called with the event and its variables
