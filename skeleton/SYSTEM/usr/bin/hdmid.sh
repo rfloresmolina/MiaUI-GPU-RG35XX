@@ -123,6 +123,10 @@ while :; do
 		get "$FB0_PAN" > "$FB0_PAN"
 		refresh=$((refresh - 1))
 	fi
+	# MiaUI turns the screen back on when it wakes from sleep: off again
+	if [ "$hdmi" = 1 ] && [ "$HDMI_LCD_OFF" = 1 ] && [ "$(get "$BL_POWER")" != 4 ]; then
+		echo 4 > "$BL_POWER"
+	fi
 
 	if [ "$hdmi" = 1 ] && [ "$(get "$JACK_STATE")" = 0 ]; then want=hdmi; else want=codec; fi
 	if [ "$want" != "$out" ]; then
