@@ -29,7 +29,18 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q bc lzop u-boot-tools
           TC=gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf
-          curl -sSfL https://releases.linaro.org/components/toolchain/binaries/4.9-2017.01/arm-linux-gnueabihf/$TC.tar.xz | tar -xJ -C $HOME
+          P=components/toolchain/binaries/4.9-2017.01/arm-linux-gnueabihf/$TC.tar.xz
+          ok=
+          for u in https://releases.linaro.org/$P https://releases.linaro.org/archive/$P \
+                   https://publishing-ie-linaro-org.s3.amazonaws.com/releases/$P https://snapshots.linaro.org/$P \
+                   https://sources.buildroot.net/toolchain-external-linaro-arm/$TC.tar.xz; do
+            echo "== $u"
+            curl -sSL -A "Mozilla/5.0" -o /tmp/tc.tar.xz -w '%{http_code} %{content_type} %{size_download}\n' "$u" || continue
+            if xz -t /tmp/tc.tar.xz 2>/dev/null; then ok=1; break; fi
+            head -c 300 /tmp/tc.tar.xz | tr -c '[:print:]\n' '.'; echo
+          done
+          [ -n "$ok" ] || { echo "Linaro GCC 4.9.4: no source answered"; exit 1; }
+          tar -xJf /tmp/tc.tar.xz -C $HOME && rm /tmp/tc.tar.xz
           echo "CROSS=$HOME/$TC/bin/arm-linux-gnueabihf-" >> $GITHUB_ENV
           COMMIT=81cc77b59250341b9abe90ed4188cde7b7aa1eeb
           curl -sSfL https://github.com/rg35xx-cfw/s500_kernel/archive/$COMMIT.tar.gz | tar -xz -C $HOME
