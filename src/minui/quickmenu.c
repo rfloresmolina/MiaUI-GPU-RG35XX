@@ -354,15 +354,23 @@ static int qm_readDrive(void) {
     FILE* f = exists(QM_USBHOST_OFF) ? NULL : fopen(QM_USBHOST_STATE, "r");
     if (f) {
         char line[256], part[32], ip[INET_ADDRSTRLEN] = "", netif[32] = "";
+        int has_ip = 0;
         while (fgets(line, sizeof(line), f)) {
             if (sscanf(line, "mount %31s", part) == 1) {
                 size_t n = strlen(qm.drive);
                 snprintf(qm.drive + n, sizeof(qm.drive) - n, "%s%s", n ? ", " : "", part);
             }
-            // the first adapter only: "net eth0 192.168.1.50" (no IP yet: "net eth0")
-            else if (!qm.eth[0] && sscanf(line, "net %31s %15s", part, ip) >= 1) {
+            // one adapter: "net eth0 192.168.1.50" (no IP yet: "net eth0").
+            // The first one with an IP, else the first one: an Ethernet
+            // adapter with no cable must not hide the WiFi's address
+            else if ((!qm.eth[0] || !has_ip) && (ip[0] = '\0', sscanf(line, "net %31s %15s", part, ip) >= 1)
+                     && (!qm.eth[0] || ip[0])) {
                 snprintf(qm.eth, sizeof(qm.eth), "%s", ip[0] ? ip : T(STR_QM_INFO_NO_IP_SHORT));
                 snprintf(netif, sizeof(netif), "%s", part);
+                has_ip = ip[0] != '\0';
+// [mod wifi]
+                qm.eth_wifi = 0; // set again by this adapter's "wifi" line
+// [end]
             }
 // [mod wifi]
             // "wifi wlan0 <ssid>" (no network set: nothing after the name)
