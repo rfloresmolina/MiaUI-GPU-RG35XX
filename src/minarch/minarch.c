@@ -1826,13 +1826,107 @@ static uint32_t keyboard_state[RETROK_LAST];
 static uint32_t current_input_frame = 0;
 static uint32_t buttons = 0; // RETRO_DEVICE_ID_JOYPAD_* buttons
 static int ignore_menu = 0;
+// [mod keyboard]
+// A USB keyboard and mouse straight to cores that take them (DOSBox, the
+// home computers): any core that set a keyboard callback or read the
+// keyboard. Keys go by position (US layout, as DOS without KEYB). F12 stays
+// the menu key; in the menu both go back to driving it like the pad.
+static uint8_t phys_keys[RETROK_LAST];
+static int core_reads_keys = 0;
+static int mouse_x, mouse_y, mouse_w;
+static unsigned kb_retrok(int sc, int sym) {
+    if (sym > 0 && sym < 128) {
+        if (sym >= 'A' && sym <= 'Z') return sym - 'A' + 'a';
+        return sym; // RETROK_* are ASCII for these, as SDL's keycodes
+    }
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) return RETROK_F1 + (sc - SDL_SCANCODE_F1);
+    if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9) return RETROK_KP1 + (sc - SDL_SCANCODE_KP_1);
+    switch (sc) {
+        case SDL_SCANCODE_KP_0: return RETROK_KP0;
+        case SDL_SCANCODE_KP_PERIOD: return RETROK_KP_PERIOD;
+        case SDL_SCANCODE_KP_DIVIDE: return RETROK_KP_DIVIDE;
+        case SDL_SCANCODE_KP_MULTIPLY: return RETROK_KP_MULTIPLY;
+        case SDL_SCANCODE_KP_MINUS: return RETROK_KP_MINUS;
+        case SDL_SCANCODE_KP_PLUS: return RETROK_KP_PLUS;
+        case SDL_SCANCODE_KP_ENTER: return RETROK_KP_ENTER;
+        case SDL_SCANCODE_KP_EQUALS: return RETROK_KP_EQUALS;
+        case SDL_SCANCODE_UP: return RETROK_UP;
+        case SDL_SCANCODE_DOWN: return RETROK_DOWN;
+        case SDL_SCANCODE_LEFT: return RETROK_LEFT;
+        case SDL_SCANCODE_RIGHT: return RETROK_RIGHT;
+        case SDL_SCANCODE_INSERT: return RETROK_INSERT;
+        case SDL_SCANCODE_HOME: return RETROK_HOME;
+        case SDL_SCANCODE_END: return RETROK_END;
+        case SDL_SCANCODE_PAGEUP: return RETROK_PAGEUP;
+        case SDL_SCANCODE_PAGEDOWN: return RETROK_PAGEDOWN;
+        case SDL_SCANCODE_NUMLOCKCLEAR: return RETROK_NUMLOCK;
+        case SDL_SCANCODE_CAPSLOCK: return RETROK_CAPSLOCK;
+        case SDL_SCANCODE_SCROLLLOCK: return RETROK_SCROLLOCK;
+        case SDL_SCANCODE_LSHIFT: return RETROK_LSHIFT;
+        case SDL_SCANCODE_RSHIFT: return RETROK_RSHIFT;
+        case SDL_SCANCODE_LCTRL: return RETROK_LCTRL;
+        case SDL_SCANCODE_RCTRL: return RETROK_RCTRL;
+        case SDL_SCANCODE_LALT: return RETROK_LALT;
+        case SDL_SCANCODE_RALT: return RETROK_RALT;
+        case SDL_SCANCODE_LGUI: return RETROK_LSUPER;
+        case SDL_SCANCODE_RGUI: return RETROK_RSUPER;
+        case SDL_SCANCODE_APPLICATION: return RETROK_MENU;
+        case SDL_SCANCODE_PRINTSCREEN: return RETROK_PRINT;
+        case SDL_SCANCODE_PAUSE: return RETROK_PAUSE;
+        case SDL_SCANCODE_NONUSBACKSLASH: return RETROK_OEM_102;
+        default: return RETROK_UNKNOWN;
+    }
+}
+static uint32_t kb_char(unsigned k, int mod) { // the US character, for the callback
+    int shift = (mod & KMOD_SHIFT) != 0;
+    if (k >= 'a' && k <= 'z') return ((mod & KMOD_CAPS) != 0) != shift ? k - 'a' + 'A' : k;
+    if (k >= 32 && k < 127) {
+        if (!shift) return k;
+        static const char from[] = "1234567890-=[]\\;',./`", to[] = "!@#$%^&*()_+{}|:\"<>?~";
+        const char* p = strchr(from, (int)k);
+        return p ? (uint32_t)(unsigned char)to[p - from] : k;
+    }
+    if (k == RETROK_RETURN || k == RETROK_TAB || k == RETROK_BACKSPACE || k == RETROK_ESCAPE) return k;
+    return 0;
+}
+static int kb_hook(int down, int sc, int sym, int mod) {
+    if (sc == SDL_SCANCODE_F12) return 0; // the menu
+    unsigned k = kb_retrok(sc, sym);
+    if (k == RETROK_UNKNOWN || k >= RETROK_LAST) return 1;
+    phys_keys[k] = down;
+    if (retro_keyboard_cb) {
+        uint16_t m = 0;
+        if (mod & KMOD_SHIFT) m |= RETROKMOD_SHIFT;
+        if (mod & KMOD_CTRL)  m |= RETROKMOD_CTRL;
+        if (mod & KMOD_ALT)   m |= RETROKMOD_ALT;
+        if (mod & KMOD_GUI)   m |= RETROKMOD_META;
+        if (mod & KMOD_NUM)   m |= RETROKMOD_NUMLOCK;
+        if (mod & KMOD_CAPS)  m |= RETROKMOD_CAPSLOCK;
+        retro_keyboard_cb(down, k, down ? kb_char(k, mod) : 0, m);
+    }
+    return 1;
+}
+static void kb_releaseAll(void) { // before the menu takes the keyboard
+    for (unsigned k = 0; k < RETROK_LAST; k++) if (phys_keys[k]) {
+        phys_keys[k] = 0;
+        if (retro_keyboard_cb) retro_keyboard_cb(false, k, 0, 0);
+    }
+}
+// [end]
 static void input_poll_callback(void) {
+// [mod keyboard]
+    PAD_setKeyHook((retro_keyboard_cb || core_reads_keys) ? kb_hook : NULL);
+    PAD_setMouseRaw(1);
+// [end]
 // [mod pads]
     // in game a USB pad is its own player: only its MENU reaches the
     // shortcuts and the menu (Menu_loop gives it the rest back)
     PAD_setExternalUI(0);
 // [end]
     PAD_poll();
+// [mod keyboard]
+    PAD_mouseTake(&mouse_x, &mouse_y, &mouse_w); // this frame's motion
+// [end]
 
     int show_setting = 0;
     PWR_update(NULL, &show_setting, Menu_beforeSleep, Menu_afterSleep);
@@ -1961,8 +2055,26 @@ static int16_t input_state_callback(unsigned port, unsigned device, unsigned ind
 //~        return (buttons >> id) & 1;
 // [end]
     } else if (device == RETRO_DEVICE_KEYBOARD) {
+// [mod keyboard]
+        core_reads_keys = 1;
+        if (id < RETROK_LAST && phys_keys[id]) return 1;
+// [end]
         return (keyboard_state[id] == current_input_frame) ? 1 : 0;
     }
+// [mod keyboard]
+    else if (device == RETRO_DEVICE_MOUSE && port == 0) {
+        switch (id) {
+            case RETRO_DEVICE_ID_MOUSE_X: return mouse_x;
+            case RETRO_DEVICE_ID_MOUSE_Y: return mouse_y;
+            case RETRO_DEVICE_ID_MOUSE_LEFT: return (PAD_mouseButtons() & 1) != 0;
+            case RETRO_DEVICE_ID_MOUSE_RIGHT: return (PAD_mouseButtons() & 2) != 0;
+            case RETRO_DEVICE_ID_MOUSE_MIDDLE: return (PAD_mouseButtons() & 4) != 0;
+            case RETRO_DEVICE_ID_MOUSE_WHEELUP: return mouse_w > 0;
+            case RETRO_DEVICE_ID_MOUSE_WHEELDOWN: return mouse_w < 0;
+            default: return 0;
+        }
+    }
+// [end]
     return 0;
 }
 ///////////////////////////////
@@ -5232,6 +5344,13 @@ static int Menu_saveLoad(MenuShot* backing) {
 }
 
 static void Menu_loop(void) {
+// [mod keyboard]
+    // the menu takes the keyboard and mouse back (input_poll_callback hands
+    // them to the core again)
+    kb_releaseAll();
+    PAD_setKeyHook(NULL);
+    PAD_setMouseRaw(0);
+// [end]
     // the core may have kept drawing after its last frame went out
     if (hwr.active) PLAT_hwRestoreState();
 

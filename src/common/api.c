@@ -1961,6 +1961,18 @@ void PAD_reset(void) {
     pad.just_repeated = BTN_NONE;
 }
 
+// [mod keyboard]
+static PAD_KeyHook key_hook = NULL;
+static int mouse_raw = 0;
+static int mouse_dx, mouse_dy, mouse_wheel, mouse_btns;
+void PAD_setKeyHook(PAD_KeyHook hook) { key_hook = hook; }
+void PAD_setMouseRaw(int on) { mouse_raw = on ? 1 : 0; }
+void PAD_mouseTake(int* dx, int* dy, int* wheel) {
+    *dx = mouse_dx; *dy = mouse_dy; *wheel = mouse_wheel;
+    mouse_dx = mouse_dy = mouse_wheel = 0;
+}
+int PAD_mouseButtons(void) { return mouse_btns; }
+// [end]
 /**
  * Polls for input events (SDL keys, joysticks) and updates pad state.
  * Implements a simple repeat logic for buttons held down.
@@ -1970,6 +1982,9 @@ void PAD_poll(void) {
     pad.just_pressed = BTN_NONE;
     pad.just_released = BTN_NONE;
     pad.just_repeated = BTN_NONE;
+// [mod keyboard]
+    if (!mouse_raw) mouse_dx = mouse_dy = mouse_wheel = 0; // nobody reads them
+// [end]
 
     uint32_t tick = SDL_GetTicks();
     for (int i=0; i<BTN_ID_COUNT; i++) {
@@ -2004,6 +2019,38 @@ void PAD_poll(void) {
         if ((event.type==SDL_JOYBUTTONDOWN || event.type==SDL_JOYBUTTONUP) && ext_owns(event.jbutton.which)) continue;
         if (event.type==SDL_JOYHATMOTION && ext_owns(event.jhat.which)) continue;
         if (event.type==SDL_JOYAXISMOTION && ext_owns(event.jaxis.which)) continue;
+// [end]
+// [mod keyboard]
+        if (event.type==SDL_MOUSEMOTION) {
+            mouse_dx += event.motion.xrel; mouse_dy += event.motion.yrel;
+            continue;
+        }
+        if (event.type==SDL_MOUSEWHEEL) {
+            int w = event.wheel.y;
+            if (event.wheel.direction==SDL_MOUSEWHEEL_FLIPPED) w = -w;
+            mouse_wheel += w;
+            if (!mouse_raw && w) { // a tap of up/down per notch
+                int i = w>0 ? BTN_ID_UP : BTN_ID_DOWN;
+                pad_set(i, 1, tick); pad_set(i, 0, tick);
+            }
+            continue;
+        }
+        if (event.type==SDL_MOUSEBUTTONDOWN || event.type==SDL_MOUSEBUTTONUP) {
+            int down = event.type==SDL_MOUSEBUTTONDOWN;
+            int bit = event.button.button==SDL_BUTTON_LEFT ? 1 : event.button.button==SDL_BUTTON_RIGHT ? 2 : event.button.button==SDL_BUTTON_MIDDLE ? 4 : 0;
+            if (!bit) continue;
+            if (down) mouse_btns |= bit; else mouse_btns &= ~bit;
+            if (mouse_raw) continue;
+            if (bit==1)      { btn = BTN_A;    id = BTN_ID_A; }
+            else if (bit==2) { btn = BTN_B;    id = BTN_ID_B; }
+            else             { btn = BTN_MENU; id = BTN_ID_MENU; }
+            pressed = down;
+        }
+        if ((event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) && key_hook
+            && event.key.keysym.scancode!=SDL_SCANCODE_POWER) {
+            if (event.key.repeat) continue; // the game repeats keys itself
+            if (key_hook(event.type==SDL_KEYDOWN, event.key.keysym.scancode, event.key.keysym.sym, event.key.keysym.mod)) continue;
+        }
 // [end]
         if (event.type==SDL_KEYDOWN || event.type==SDL_KEYUP) {
             uint8_t code = event.key.keysym.scancode;
@@ -2046,7 +2093,8 @@ void PAD_poll(void) {
                 case SDL_SCANCODE_RSHIFT:    btn = BTN_START;  id = BTN_ID_START;  break;
                 case SDL_SCANCODE_PAGEUP:    btn = BTN_L1;     id = BTN_ID_L1;     break;
                 case SDL_SCANCODE_PAGEDOWN:  btn = BTN_R1;     id = BTN_ID_R1;     break;
-                case SDL_SCANCODE_F1:        btn = BTN_MENU;   id = BTN_ID_MENU;   break;
+                case SDL_SCANCODE_F1:
+                case SDL_SCANCODE_F12:       btn = BTN_MENU;   id = BTN_ID_MENU;   break;
                 default: break;
             }
 // [end]

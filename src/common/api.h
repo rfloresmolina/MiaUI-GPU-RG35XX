@@ -284,6 +284,17 @@ int PLAT_isExternalJoystick(int device_index); // USB or Bluetooth
 void PLAT_inputDiag(const char* fmt, ...); // /userdata/Profile/input-diag-<program>.txt, capped
 
 // [end]
+// [mod keyboard]
+// USB keyboard and mouse. Outside a game they drive the menus like the pad
+// (mouse: wheel = up/down, left = A, right = B, middle = MENU). A game that
+// wants them raw sets a key hook (return 1 to take the key away from the pad
+// mapping) and mouse raw mode, then reads the mouse with PAD_mouseTake.
+typedef int (*PAD_KeyHook)(int down, int scancode, int keycode, int mod);
+void PAD_setKeyHook(PAD_KeyHook hook);
+void PAD_setMouseRaw(int on);
+void PAD_mouseTake(int* dx, int* dy, int* wheel); // motion and wheel since the last call
+int PAD_mouseButtons(void); // held: bit 0 left, 1 right, 2 middle
+// [end]
 ///////////////////////////////
 
 void VIB_init(void);
