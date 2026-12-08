@@ -365,6 +365,7 @@ mount $part $dir $fs"
 #   ETH_IP=192.168.1.50  ETH_MASK=255.255.255.0  ETH_GW=192.168.1.1
 #   ETH_DNS="1.1.1.1 8.8.8.8"   a static address instead of DHCP
 #   ETH_SERVICES=1              also start the web manager (port 80, no login)
+#   ETH_SSH=0                   no SSH on this network (on by default: keys only)
 
 # A conf file as written on a PC: Windows line ends and Notepad's byte order
 # mark dropped (a \r would end up in the network's name or password)
@@ -372,7 +373,7 @@ conf_text() { tr -d '\r' < "$1" 2>/dev/null | sed "1s/^$(printf '\357\273\277')/
 source_conf() { [ -f "$1" ] && eval "$(conf_text "$1")"; }
 
 eth_conf() {
-	ETH_IP= ETH_MASK=255.255.255.0 ETH_GW= ETH_DNS= ETH_SERVICES=0
+	ETH_IP= ETH_MASK=255.255.255.0 ETH_GW= ETH_DNS= ETH_SERVICES=0 ETH_SSH=1
 	source_conf "$ETH_CONF"
 }
 
@@ -384,11 +385,12 @@ eth_conf() {
 #   WIFI_COUNTRY=CL             regulatory country (channels 12-13...)
 #   WIFI_IP= WIFI_MASK= WIFI_GW= WIFI_DNS=   a static address instead of DHCP
 #   WIFI_SERVICES=1             also start the web manager
+#   WIFI_SSH=0                  no SSH on this network (on by default: keys only)
 # Several networks, WPA-Enterprise...: a whole wpa_supplicant.conf in $WPA_CONF
 # is used as it is instead.
 
 wifi_conf() {
-	WIFI_SSID= WIFI_PSK= WIFI_HIDDEN=0 WIFI_COUNTRY= WIFI_SERVICES=0
+	WIFI_SSID= WIFI_PSK= WIFI_HIDDEN=0 WIFI_COUNTRY= WIFI_SERVICES=0 WIFI_SSH=1
 	WIFI_IP= WIFI_MASK=255.255.255.0 WIFI_GW= WIFI_DNS=
 	source_conf "$WIFI_CONF"
 }
@@ -478,7 +480,7 @@ net_up() { # an interface of a USB device: address, route, DNS
 	if is_wifi "$1"; then
 		# the WiFi settings in the Ethernet names, for what follows
 		wifi_conf
-		ETH_IP=$WIFI_IP ETH_MASK=$WIFI_MASK ETH_GW=$WIFI_GW ETH_DNS=$WIFI_DNS ETH_SERVICES=$WIFI_SERVICES
+		ETH_IP=$WIFI_IP ETH_MASK=$WIFI_MASK ETH_GW=$WIFI_GW ETH_DNS=$WIFI_DNS ETH_SERVICES=$WIFI_SERVICES ETH_SSH=$WIFI_SSH
 		if ! wifi_join "$1"; then # no network to join: no address to ask for
 			echo "net $1" >> "$STATE.net"
 			return
@@ -489,6 +491,25 @@ net_up() { # an interface of a USB device: address, route, DNS
 	if [ "$ETH_SERVICES" = 1 ] && [ -x "$WEBMAN" ] && ! pidof miaui-web-manager >/dev/null 2>&1; then
 		log "  web manager on (ETH_SERVICES=1)"
 		[ "$DRY" = 1 ] || (trap - HUP PIPE; exec "$WEBMAN" > /dev/null 2>&1 < /dev/null) &
+	fi
+	ssh_up
+}
+# SSH on the LAN with keys only (dropbear -s: no password logins, so the
+# stock root password is no use from the network), when a key is installed.
+# usbnet.sh stops dropbear when the port leaves the network modes; this one
+# stays until the next mode change. ETH_SSH=0 / WIFI_SSH=0 turn it off.
+SSH_KEYS=${USBHOST_SSH_KEYS:-/userdata/Profile/.ssh/authorized_keys}
+ssh_up() {
+	[ "$ETH_SSH" = 0 ] && return 0
+	[ -s "$SSH_KEYS" ] || return 0
+	pidof dropbear >/dev/null 2>&1 && return 0
+	command -v dropbear >/dev/null 2>&1 || return 0
+	K=/etc/dropbear/dropbear
+	log "  SSH on (keys only: $SSH_KEYS)"
+	if [ -f ${K}_ed25519_host_key ] && [ -f ${K}_ecdsa_host_key ]; then
+		act dropbear -s -r ${K}_ed25519_host_key -r ${K}_ecdsa_host_key -p 22
+	else
+		act dropbear -s -R -p 22
 	fi
 }
 net_addr() { # a static address, or udhcpc (the $ETH_* in use: Ethernet's or WiFi's)
@@ -572,7 +593,7 @@ wifi_restart() {
 	fi
 	rm -f "$TMP/wpa_supplicant.$1.pid"
 	eth_conf; wifi_conf
-	ETH_IP=$WIFI_IP ETH_MASK=$WIFI_MASK ETH_GW=$WIFI_GW ETH_DNS=$WIFI_DNS ETH_SERVICES=$WIFI_SERVICES
+	ETH_IP=$WIFI_IP ETH_MASK=$WIFI_MASK ETH_GW=$WIFI_GW ETH_DNS=$WIFI_DNS ETH_SERVICES=$WIFI_SERVICES ETH_SSH=$WIFI_SSH
 	wifi_join "$1" || return 0
 	dpid=$(cat "$TMP/udhcpc.$1.pid" 2>/dev/null)
 	if [ -n "$dpid" ] && { [ "$DRY" = 1 ] || kill -0 "$dpid" 2>/dev/null; }; then
@@ -635,6 +656,10 @@ dhcp_event() {
 			for gw in $router; do act route add default gw "$gw" dev "$interface"; break; done
 		fi
 		resolv "$dns"
+		# a network joined after the dongle came (the Quick Menu's) has SSH too
+		eth_conf
+		if is_wifi "$interface"; then wifi_conf; ETH_SSH=$WIFI_SSH; fi
+		ssh_up
 		;;
 	leasefail|nak) log "dhcp $interface: $1 (no DHCP server answering yet)" ;;
 	esac
