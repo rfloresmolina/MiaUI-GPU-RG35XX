@@ -25,48 +25,37 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Linaro GCC 4.9.4 y fuente del kernel
+      - name: Fuente del kernel
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q bc lzop u-boot-tools
-          TC=gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf
-          P=components/toolchain/binaries/4.9-2017.01/arm-linux-gnueabihf/$TC.tar.xz
-          ok=
-          for u in https://releases.linaro.org/$P https://releases.linaro.org/archive/$P \
-                   https://publishing-ie-linaro-org.s3.amazonaws.com/releases/$P https://snapshots.linaro.org/$P \
-                   https://sources.buildroot.net/toolchain-external-linaro-arm/$TC.tar.xz; do
-            echo "== $u"
-            curl -sSL -A "Mozilla/5.0" -o /tmp/tc.tar.xz -w '%{http_code} %{content_type} %{size_download}\n' "$u" || continue
-            if xz -t /tmp/tc.tar.xz 2>/dev/null; then ok=1; break; fi
-            head -c 300 /tmp/tc.tar.xz | tr -c '[:print:]\n' '.'; echo
-          done
-          [ -n "$ok" ] || { echo "Linaro GCC 4.9.4: no source answered"; exit 1; }
-          tar -xJf /tmp/tc.tar.xz -C $HOME && rm /tmp/tc.tar.xz
-          echo "CROSS=$HOME/$TC/bin/arm-linux-gnueabihf-" >> $GITHUB_ENV
           COMMIT=81cc77b59250341b9abe90ed4188cde7b7aa1eeb
           curl -sSfL https://github.com/rg35xx-cfw/s500_kernel/archive/$COMMIT.tar.gz | tar -xz -C $HOME
-          K=$HOME/s500_kernel-$COMMIT; echo "K=$K" >> $GITHUB_ENV
-          cd $K && git init -q && git add -A && git -c user.name=b -c user.email=b@l commit -q -m pristine
-          # the image's kernel: 0001-0026 (0027 is this fork's, and only touches built-in code)
-          git -c user.name=b -c user.email=b@l am -q --keep-cr $(ls $GITHUB_WORKSPACE/src/kernel-rg35xx/patches/*.patch | grep -v /0027-)
-      - name: Compilar los módulos
+          mv $HOME/s500_kernel-$COMMIT $HOME/k
+      - name: Linaro GCC 4.9.4 (el compilador del kernel de la imagen)
+        id: linaro
+        continue-on-error: true
         run: |
-          mkdir -p $HOME/out
-          cp src/kernel-rg35xx/config/rg35xx.config $HOME/out/.config
-          # NTFS (read-only) too, as a module: the image's kernel has none
-          echo CONFIG_NTFS_FS=m >> $HOME/out/.config
-          X="ARCH=arm CROSS_COMPILE=$CROSS O=$HOME/out HOSTCFLAGS=-fcommon KBUILD_BUILD_USER=koriki KBUILD_BUILD_HOST=rg35xx-test"
-          cd $K
-          make $X olddefconfig >/dev/null
-          make $X -j$(nproc) modules 2>&1 | grep -E "error|Error|  LD \[M\]" || true
-          # exFAT: a bool in the image's kernel (off); the vendor driver as a module, if it builds so
-          make $X -j$(nproc) M=fs/exfat CONFIG_EXFAT_FS=m modules 2>&1 | tail -5 || true
-          mkdir -p $GITHUB_WORKSPACE/modulos
-          find $HOME/out -name '*.ko' -exec cp {} $GITHUB_WORKSPACE/modulos/ \;
-          find $K/fs/exfat $HOME/out/fs/exfat -name '*.ko' -exec cp {} $GITHUB_WORKSPACE/modulos/ \; 2>/dev/null || true
-          ${CROSS}strip --strip-debug $GITHUB_WORKSPACE/modulos/*.ko
-          cd $GITHUB_WORKSPACE/modulos && ls -la
-          for m in *.ko; do printf '%s: ' $m; ${CROSS}objcopy -O binary -j .modinfo $m /dev/stdout | tr '\0' '\n' | grep vermagic; done
-          for m in hid usbhid hid-generic xpad joydev cfg80211 mac80211 snd-usb-audio; do [ -f $m.ko ] || { echo "falta $m.ko"; exit 1; }; done
+          # releases.linaro.org no longer serves its old toolchains: the Internet Archive's copy
+          TC=gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf
+          P=releases.linaro.org/components/toolchain/binaries/4.9-2017.01/arm-linux-gnueabihf/$TC.tar.xz
+          for u in "https://web.archive.org/web/2020id_/https://$P" "https://web.archive.org/web/2019id_/http://$P"; do
+            curl -sSL --retry 3 -o /tmp/tc.tar.xz -w '%{http_code} %{content_type} %{size_download}\n' "$u" || continue
+            xz -t /tmp/tc.tar.xz 2>/dev/null && break
+            rm -f /tmp/tc.tar.xz
+          done
+          [ -f /tmp/tc.tar.xz ] || exit 1
+          tar -xJf /tmp/tc.tar.xz -C $HOME
+          sudo apt-get install -y -q bc >/dev/null
+          CROSS=$HOME/$TC/bin/arm-linux-gnueabihf- sh release/build-modules.sh $HOME/k $PWD/modulos
+      - name: Si no, GCC 4.9 de Ubuntu 16.04 (Docker)
+        if: steps.linaro.outcome != 'success'
+        run: |
+          rm -rf modulos $HOME/out
+          docker run --rm -v $HOME:/h -v $PWD:/w -w /w ubuntu:16.04 sh -c '
+            apt-get update -q >/dev/null && apt-get install -y -q gcc-4.9-arm-linux-gnueabihf binutils-arm-linux-gnueabihf make bc gcc git perl >/dev/null &&
+            ln -sf /usr/bin/arm-linux-gnueabihf-gcc-4.9 /usr/local/bin/arm-linux-gnueabihf-gcc &&
+            git config --global --add safe.directory "*" &&
+            CROSS=arm-linux-gnueabihf- BUILD_DIR=/h/out sh release/build-modules.sh /h/k /w/modulos &&
+            chmod -R a+rwX /w/modulos /h'
       - uses: actions/upload-artifact@v4
         with:
           name: modulos

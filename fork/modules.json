@@ -77,7 +77,8 @@
         "src/hdmi-update/restore.sh",
         "fork/split.py",
         "fork/modules.json",
-        ".github/workflows/paks-consola.yml"
+        ".github/workflows/paks-consola.yml",
+        "release/build-modules.sh"
       ]
     }
   }
