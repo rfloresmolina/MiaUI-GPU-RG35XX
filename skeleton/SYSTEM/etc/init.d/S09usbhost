@@ -10,6 +10,9 @@ case "$1" in
             echo "usbhostd: off (/userdata/Profile/usbhost-off)"
             exit 0
         fi
+        # udevd with the input rules, before minui: USB pads plugged later
+        # reach SDL (waited for: a second or so)
+        /usr/sbin/usbhostd.sh udev </dev/null >/dev/null 2>&1
         # its own session, no console: it outlives the boot scripts
         setsid /usr/sbin/usbhostd.sh </dev/null >/dev/null 2>&1 &
     ;;

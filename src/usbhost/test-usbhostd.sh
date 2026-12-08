@@ -267,5 +267,26 @@ timeout 3 sh "$D" run >/dev/null 2>&1
 check "run: still running when stopped after 3 s" ' stop$' "$T/tmp/usbhostd.log"
 if grep -q 'syntax error' "$T/tmp/usbhostd.log"; then echo "FAIL run: shell error in the log"; fail=1; else echo "ok   run: no shell error"; fi
 
+# 20. udev: udevd with the input rules only, then the input devices announced
+mkdir -p "$T/udev/etc" "$T/udev/lib" "$T/udev/run"
+for r in 60-hdmi 80-headset 99-gpio-keys-polled 99-joysticks-exotics; do : > "$T/udev/etc/$r.rules"; done
+for r in 50-udev-default 60-input-id 70-joystick 80-drivers 80-net-name-slot; do : > "$T/udev/lib/$r.rules"; done
+printf '#!/bin/sh\nexit 0\n' > "$T/udevd"; chmod +x "$T/udevd"
+: > "$T/tmp/usbhostd.log"
+USBHOST_UDEVD=$T/udevd USBHOST_UDEV_RUN=$T/udev/run USBHOST_UDEV_RULES="$T/udev/etc $T/udev/lib" sh "$D" udev
+L=$T/tmp/usbhostd.log
+for r in 99-gpio-keys-polled 99-joysticks-exotics 50-udev-default 60-input-id 70-joystick; do
+	check "udev: $r kept" "cp .*/$r.rules " "$L"
+done
+for r in 60-hdmi 80-headset 80-drivers 80-net-name-slot; do
+	if grep -q "$r.rules" "$L"; then echo "FAIL udev: $r copied"; fail=1; else echo "ok   udev: $r left out"; fi
+done
+check "udev: rules over both dirs" "mount --bind .*/udev-rules .*/udev/lib$" "$L"
+check "udev: udevd started" "udevd -d$" "$L"
+check "udev: input devices announced" "udevadm trigger --subsystem-match=input --action=add" "$L"
+: > "$T/udev/run/control"; : > "$L"
+USBHOST_UDEVD=$T/udevd USBHOST_UDEV_RUN=$T/udev/run sh "$D" udev
+check "udev: not twice" "already running" "$L"
+
 [ $fail = 0 ] && echo "all passed" || { echo "--- log:"; cat "$T/tmp/usbhostd.log"; }
 exit $fail

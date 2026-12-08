@@ -51,6 +51,7 @@
 #   usbhostd.sh once     one pass, then exit
 #   usbhostd.sh eject    unmount every USB partition (sync first)
 #   usbhostd.sh status   the state file
+#   usbhostd.sh udev     udevd with the input rules (at boot, before minui)
 #   usbhostd.sh wifi-scan   the networks around, into $TMP/wifi-scan
 #   usbhostd.sh wifi-set    WIFI_NEW_SSID / WIFI_NEW_PSK (environment) into
 #                           $WIFI_CONF, and join it (the Quick Menu's)
@@ -201,6 +202,51 @@ load_mods() { # load_mods <module>...: each one, after what it depends on
 	done
 	return $r
 }
+
+# ---- udevd, for SDL's pad hotplug ------------------------------------------
+#
+# SDL finds pads through libudev: a joystick is a device whose udev database
+# entry says ID_INPUT_JOYSTICK=1, and a pad plugged later is announced by
+# udevd. MiaUI does not run udevd (D10udev is off) and its /run/udev, with the
+# entries of the image's built-in devices, is on the read-only root: a USB pad
+# was never a joystick for SDL. Worse, libudev (systemd 243) does not listen
+# for announcements at all in a program that started while no udevd ran. So
+# S09usbhost calls "usbhostd.sh udev" at boot, before minui: udevd runs with a
+# copy of /run/udev in $TMP and only the input rules (pads, keyboards, mice;
+# not the HDMI, headset, network or driver ones, which hdmid and this script
+# do), and the input devices already there are announced once.
+UDEV_KEEP="50-udev-default 60-input-id 60-evdev 60-persistent-input 70-joystick 70-mouse 70-touchpad 98-keyboards-exotics 99-gpio-keys-polled 99-joysticks-exotics 99-n64adapter 99-stadia-controller 99-steam-controller 99-wheels"
+UDEVD=${USBHOST_UDEVD:-/sbin/udevd}
+UDEV_RUN=${USBHOST_UDEV_RUN:-/run/udev}
+UDEV_RULES_DIRS=${USBHOST_UDEV_RULES:-"/etc/udev/rules.d /lib/udev/rules.d"}
+udev_up() {
+	[ -x "$UDEVD" ] || { log "udev: no $UDEVD"; return 0; }
+	if [ -e "$UDEV_RUN/control" ]; then log "udev: udevd already running"; return 0; fi
+	log "udev: udevd with the input rules only (pads plugged later reach SDL)"
+	# a writable /run/udev, with what the image has in it
+	if ! ( : > "$UDEV_RUN/.w" ) 2>/dev/null; then
+		act rm -rf "$TMP/udev-run"
+		act cp -a "$UDEV_RUN" "$TMP/udev-run" || return 1
+		act mount --bind "$TMP/udev-run" "$UDEV_RUN" || return 1
+	else
+		rm -f "$UDEV_RUN/.w"
+	fi
+	# the rules: those in $UDEV_KEEP, from wherever they are
+	R=$TMP/udev-rules
+	act mkdir -p "$R"
+	for k in $UDEV_KEEP; do
+		for d in $UDEV_RULES_DIRS; do
+			[ -f "$d/$k.rules" ] && { act cp "$d/$k.rules" "$R/"; break; }
+		done
+	done
+	for d in $UDEV_RULES_DIRS; do
+		[ -d "$d" ] && ! grep -q " $d " "$PROC/mounts" 2>/dev/null && act mount --bind "$R" "$d"
+	done
+	act "$UDEVD" -d || return 1
+	act udevadm trigger --subsystem-match=input --action=add
+	[ "$DRY" = 1 ] || udevadm settle --timeout=5 2>/dev/null || :
+}
+
 load_hid() {
 	load_mods hid usbhid hid-generic || return 1
 	# /dev/input/js* too, for the ports that read those; SDL needs only event*
@@ -783,6 +829,7 @@ eject)
 	write_state
 	;;
 status) cat "$STATE" 2>/dev/null ;;
+udev) udev_up ;;
 wifi-scan) wifi_scan ;;
 wifi-set) wifi_set ;;
 deconfig|bound|renew|leasefail|nak) dhcp_event "$1" ;; # from udhcpc
