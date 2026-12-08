@@ -183,10 +183,16 @@ run cat "$R/tmp/usbhost.state"
 echo "-- /tmp/usbhostd.log (last 150 lines):"
 tail -n 150 "$R/tmp/usbhostd.log" 2>&1
 echo "-- usbhostd, WiFi and DHCP processes (from /proc: busybox may have no ps):"
+np=0
 for p in "$R"/proc/[0-9]*; do
-	c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-	case $c in *usbhostd*|*wpa_supplicant*|*udhcpc*) echo "${p##*/}: $c";; esac
+	[ -d "$p" ] || continue
+	np=$((np + 1))
+	# comm first: the kernel's own name for it, no tr or NUL handling needed
+	c=$(cat "$p/comm" 2>/dev/null) # e.g. usbhostd.sh, udhcpc
+	a=$(sed 's/\x0/ /g' "$p/cmdline" 2>/dev/null)
+	case "$c $a" in *usbhostd*|*wpa_supplicant*|*udhcpc*) echo "${p##*/}: [$c] $a";; esac
 done
+echo "($np processes looked at)"
 for f in "$R"/tmp/wifi.*; do [ -f "$f" ] && echo "${f##*/}: $(cat "$f")"; done
 [ -f "$R/tmp/wifi-scan" ] && { echo "-- last scan:"; cat "$R/tmp/wifi-scan"; }
 for c in wpa_cli /usr/sbin/wpa_cli; do

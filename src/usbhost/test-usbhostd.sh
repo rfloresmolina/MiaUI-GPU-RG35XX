@@ -259,5 +259,13 @@ PATH="$T/bin:$PATH" USBHOST_WIFI_CONF=$T/wifi4.conf USBHOST_WPA_CONF=$T/none WIF
   eval "$(sed -n '/^conf_text()/p;/^source_conf()/p' "$D")"; source_conf "$T/wifi5.conf"
   [ "$WIFI_SSID" = Oficina ] && [ "$WIFI_PSK" = clave1234 ] ) && echo "ok   crlf+bom: values read exactly" || { echo "FAIL crlf+bom: values"; fail=1; }
 
+# 19. run mode with devices plugged: the loop outlives several passes (its
+#     counter once shared a name with pass's loops and died on "1-1.4")
+dev 1-9.2 046d c52b 03 "Unifying Receiver"
+: > "$T/tmp/usbhostd.log"
+timeout 3 sh "$D" run >/dev/null 2>&1
+check "run: still running when stopped after 3 s" ' stop$' "$T/tmp/usbhostd.log"
+if grep -q 'syntax error' "$T/tmp/usbhostd.log"; then echo "FAIL run: shell error in the log"; fail=1; else echo "ok   run: no shell error"; fi
+
 [ $fail = 0 ] && echo "all passed" || { echo "--- log:"; cat "$T/tmp/usbhostd.log"; }
 exit $fail

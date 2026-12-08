@@ -741,12 +741,12 @@ run)
 	trap 'log "SIGHUP ignored"' HUP
 	trap 'log "SIGPIPE ignored"' PIPE
 	exec </dev/null >>"$LOG" 2>&1
-	n=0
+	ticks=0
 	while :; do
 		pass
 		# a DHCP lease arrives after the plug: the state's IP follows it
-		n=$((n + 1)); [ $((n % 5)) = 0 ] && [ -s "$STATE.net" ] && write_state
-		[ $((n % 300)) = 0 ] && log "alive (pid $$)" # every 5 min, so a stop shows in the log
+		ticks=$((ticks + 1)); [ $((ticks % 5)) = 0 ] && [ -s "$STATE.net" ] && write_state
+		[ $((ticks % 300)) = 0 ] && log "alive (pid $$)" # every 5 min, so a stop shows in the log
 		sleep 1
 	done
 	;;
