@@ -1824,6 +1824,12 @@ static void ext_add(int index) {
     }
     ext[slot].id = id;
     LOG_info("PAD: %s on slot %i (%s)\n", SDL_JoystickNameForIndex(index), slot, ext[slot].gc ? "mapped" : "generic layout");
+// [mod pads]
+    if (ext[slot].gc) { // which mapping: a wrong one is the usual reason for odd buttons
+        char* m = SDL_GameControllerMapping(ext[slot].gc);
+        if (m) { LOG_info("PAD: mapping %s\n", m); SDL_free(m); }
+    }
+// [end]
 }
 
 static void ext_remove(SDL_JoystickID id, uint32_t tick) {
@@ -1892,6 +1898,12 @@ static void ext_read(int i) {
     if (ax[0] > EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_RIGHT;
     if (ax[1] < -EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_UP;
     if (ax[1] > EXT_AXIS_DPAD) b |= 1 << PAD_RETRO_DOWN;
+// [mod pads]
+    // pads with no home button (their MODE stays inside the pad): SELECT +
+    // START together is MENU, and neither reaches the game
+    int combo = (1 << PAD_RETRO_SELECT) | (1 << PAD_RETRO_START);
+    if ((b & combo) == combo) { ext[i].guide = 1; b &= ~combo; }
+// [end]
     ext[i].buttons = b;
 }
 
