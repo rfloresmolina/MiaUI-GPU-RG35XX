@@ -151,6 +151,9 @@ static struct PWR_Context {
     pthread_t battery_pt;
     int is_charging;
     int charge;
+// [mod battery]
+    int percent; // the fuel gauge's %, -1 if unknown (the icon goes by voltage)
+// [end]
     int should_warn;
 
     SDL_Surface* overlay;
@@ -849,10 +852,24 @@ int GFX_blitHardwareGroup(SDL_Surface* dst, int show_setting) {
         int lead = SCALE1(9); // pill edge to the first icon
         int gap = SCALE1(6);  // after each icon
         int battery_margin = SCALE1(5); // the battery's own space, left of it
+// [mod battery]
+        // the gauge's percentage, ahead of the battery icon
+        GFX_Text pct = {0};
+        int has_pct = pwr.initialized && pwr.percent >= 0;
+        if (has_pct) {
+            char s[8];
+            snprintf(s, sizeof(s), "%d%%", pwr.percent);
+            pct = GFX_renderText(font.tiny, s, COLOR_WHITE);
+            has_pct = pct.w > 0;
+        }
+// [end]
         ow = SCALE1(PILL_SIZE);
-        if (n) {
+        if (n || has_pct) {
             ow += lead - battery_margin;
             for (int i=0; i<n; i++) ow += asset_rects[icons[i]].w + gap;
+// [mod battery]
+            if (has_pct) ow += pct.w + SCALE1(3);
+// [end]
         }
 
         ox = dst->w - SCALE1(PADDING) - ow;
@@ -869,6 +886,9 @@ int GFX_blitHardwareGroup(SDL_Surface* dst, int show_setting) {
             GFX_blitAsset(icons[i], NULL, dst, &(SDL_Rect){x, oy + (SCALE1(PILL_SIZE) - rect.h) / 2});
             x += rect.w + gap;
         }
+// [mod battery]
+        if (has_pct) GFX_blitRenderedText(&pct, NULL, dst, x, oy + (SCALE1(PILL_SIZE) - pct.h) / 2);
+// [end]
         GFX_blitBattery(dst, &(SDL_Rect){ox + ow - SCALE1(PILL_SIZE),oy});
     }
     
@@ -2515,6 +2535,14 @@ static void PWR_initOverlay(void) {
 
 static void PWR_updateBatteryStatus(void) {
     PLAT_getBatteryStatus(&pwr.is_charging, &pwr.charge);
+// [mod battery]
+    {
+        FILE* f = fopen("/sys/class/power_supply/battery/capacity", "r");
+        int p = -1;
+        if (f) { if (fscanf(f, "%d", &p) != 1) p = -1; fclose(f); }
+        pwr.percent = (p >= 0 && p <= 100) ? p : -1;
+    }
+// [end]
     PLAT_enableOverlay(pwr.should_warn && pwr.charge<=PWR_LOW_CHARGE);
 }
 
