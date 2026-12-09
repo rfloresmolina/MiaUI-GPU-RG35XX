@@ -98,6 +98,8 @@
 // [mod hdmi]
 [STR_QM_HDMI] = "Salida HDMI",
 [STR_QM_DESC_HDMI] = "Imagen y sonido en la TV con un cable\nHDMI. Apagado: solo la pantalla de la consola.",
+[STR_QM_HDMI_TV] = "Solo TV con HDMI",
+[STR_QM_DESC_HDMI_TV] = "Con el cable HDMI puesto se apaga la\npantalla de la consola: la imagen va solo a la TV.",
 // [end]
 // [mod wifi]
 [STR_QM_WIFI] = "Red WiFi",

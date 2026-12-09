@@ -1778,6 +1778,16 @@ static void ext_gcInit(void) {
     if (done) return;
     done = 1;
     if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    // pads SDL maps wrong out of the box (the files below can still override):
+    // the "TGZ Controller" 2.4 GHz receiver (0079:181c, DragonRise): SDL's
+    // DirectInput guess put SELECT/START on L2/R2 and B on a button it lacks.
+    // Layout set button by button on the pad itself.
+    static const char* builtin[] = {
+        "03000000790000001c18000011010000,TGZ Controller,a:b0,b:b1,x:b3,y:b4,back:b10,start:b11,guide:b12,"
+        "leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,leftstick:b13,rightstick:b14,"
+        "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,",
+    };
+    for (int i = 0; i < (int)(sizeof(builtin) / sizeof(builtin[0])); i++) SDL_GameControllerAddMapping(builtin[i]);
     // extra mappings: the community's gamecontrollerdb.txt, on the SD card
     const char* dbs[] = {USERDATA_PATH "/gamecontrollerdb.txt", SDCARD_PATH "/gamecontrollerdb.txt"};
     for (int i = 0; i < 2; i++) {

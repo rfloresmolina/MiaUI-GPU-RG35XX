@@ -25,6 +25,8 @@
 # Settings (optional) in $HDMI_CONF:
 #   HDMI_MODE=D:720x480p-59   one of /sys/class/graphics/fb1/modes
 #   HDMI_LCD_OFF=0            1 = turn the internal screen off while on HDMI
+# The Quick Menu's "TV only on HDMI" switch does the same with the file
+# $TV_ONLY, looked for every second.
 
 HDMI_STATE=/sys/class/switch/hdmi/state
 JACK_STATE=/sys/class/switch/h2w/state
@@ -36,6 +38,7 @@ BL_POWER=/sys/class/backlight/backlight.2/bl_power
 ASOUND=/etc/asound.conf
 ASOUND_HDMI=/tmp/asound-hdmi.conf
 HDMI_CONF=${HDMI_CONF:-/userdata/Profile/hdmi.conf}
+TV_ONLY=/userdata/Profile/hdmi-tv-only
 LOG=/tmp/hdmid.log
 
 HDMI_MODE=D:720x480p-59
@@ -44,6 +47,7 @@ HDMI_LCD_OFF=0
 
 log() { echo "$(date +%T) $*" >> "$LOG"; }
 get() { cat "$1" 2>/dev/null || echo 0; }
+lcd_off() { [ "$HDMI_LCD_OFF" = 1 ] || [ -e "$TV_ONLY" ]; }
 
 write_asound_hdmi() {
 	cat > "$ASOUND_HDMI" <<-EOF
@@ -86,13 +90,14 @@ video_on() {
 	echo 1 > "$MIRROR"
 	sleep 1 # starting the mirror resets the mode to 720p: set ours after
 	echo "$HDMI_MODE" > "$FB1_MODE"
-	[ "$HDMI_LCD_OFF" = 1 ] && echo 4 > "$BL_POWER"
+	lcd_off && { echo 4 > "$BL_POWER"; lcd_forced=1; }
 	log "video -> hdmi ($(get "$FB1_MODE"))"
 }
 
 video_off() {
 	echo 0 > "$MIRROR"
 	echo 0 > "$BL_POWER"
+	lcd_forced=0
 	log "video -> lcd"
 }
 
@@ -103,11 +108,12 @@ stop() {
 }
 trap stop INT TERM
 
-log "start (mode $HDMI_MODE, lcd_off $HDMI_LCD_OFF)"
+log "start (mode $HDMI_MODE, lcd_off $HDMI_LCD_OFF, tv_only $([ -e "$TV_ONLY" ] && echo 1 || echo 0))"
 refresh=0
 hdmi=-1
 out=none
 last_vol=-1
+lcd_forced=0
 while :; do
 	h=$(get "$HDMI_STATE")
 	if [ "$h" != "$hdmi" ]; then
@@ -123,9 +129,16 @@ while :; do
 		get "$FB0_PAN" > "$FB0_PAN"
 		refresh=$((refresh - 1))
 	fi
-	# MiaUI turns the screen back on when it wakes from sleep: off again
-	if [ "$hdmi" = 1 ] && [ "$HDMI_LCD_OFF" = 1 ] && [ "$(get "$BL_POWER")" != 4 ]; then
-		echo 4 > "$BL_POWER"
+	# TV only: MiaUI turns the screen back on when it wakes from sleep, so
+	# off again; and the switch may change while on HDMI (the screen comes
+	# back only if it was turned off here)
+	if [ "$hdmi" = 1 ] && lcd_off; then
+		[ "$(get "$BL_POWER")" != 4 ] && { echo 4 > "$BL_POWER"; [ "$lcd_forced" = 1 ] || log "lcd off (tv only)"; }
+		lcd_forced=1
+	elif [ "$lcd_forced" = 1 ]; then
+		echo 0 > "$BL_POWER"
+		lcd_forced=0
+		log "lcd on (tv only off)"
 	fi
 
 	if [ "$hdmi" = 1 ] && [ "$(get "$JACK_STATE")" = 0 ]; then want=hdmi; else want=codec; fi
