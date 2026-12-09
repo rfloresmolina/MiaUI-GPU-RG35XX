@@ -73,9 +73,22 @@ write_asound_hdmi() {
 
 asound_is_hdmi() { grep -q 'hw:0,1' "$ASOUND" 2>/dev/null; }
 
+# The softvol "Master" control only exists once something plays through it,
+# and on this kernel (3.10) a user control belongs to the process that made
+# it for as long as that one keeps the card open: if a game makes it, amixer
+# gets "Operation not permitted" and the volume keys do nothing on the TV
+# until the game is closed. So make it here first, with a moment of silence.
+master_ready() {
+	amixer cget name=Master >/dev/null 2>&1 && return
+	head -c 19200 /dev/zero | aplay -q -t raw -f S16_LE -c 2 -r 48000 - >/dev/null 2>&1
+	if amixer cget name=Master >/dev/null 2>&1; then log "Master control made"
+	else log "Master control missing"; fi
+}
+
 audio_to_hdmi() {
 	write_asound_hdmi
 	asound_is_hdmi || mount --bind "$ASOUND_HDMI" "$ASOUND"
+	master_ready
 	last_vol=-1 # force a Master update
 	log "audio -> hdmi"
 }
@@ -150,8 +163,9 @@ while :; do
 	if [ "$out" = hdmi ]; then
 		v=$(get "$VOLUME")
 		if [ "$v" != "$last_vol" ]; then
-			last_vol=$v
-			amixer -q sset Master "$((v * 100 / 40))%"
+			# tried again every second until it takes (see master_ready)
+			if amixer -q sset Master "$((v * 100 / 40))%" 2>/dev/null; then last_vol=$v
+			elif [ "$vol_err" != "$v" ]; then vol_err=$v; log "volume $v: Master not writable"; fi
 		fi
 	fi
 	sleep 1
