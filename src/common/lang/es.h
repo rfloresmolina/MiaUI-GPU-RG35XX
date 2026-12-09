@@ -417,3 +417,13 @@
 [STR_MA_ACH_UNLOCKED] = "--- desbloqueados ---",
 [STR_MA_ACH_ERASE] = "¿Borrar todo el progreso de\nlogros de este juego?\n\nNo se puede deshacer.",
 [STR_MA_ACH_ERASED] = "Progreso de logros borrado",
+// [mod extensions] Y INFO y trucos (Unofficial Update Pack de v3n0m3n0, GPL-3.0)
+[STR_INFO_BTN] = "INFO",
+[STR_PLAY] = "JUGAR",
+[STR_MA_CHEATS] = "Trucos",
+[STR_MA_NO_CHEATS] = "No hay archivos de trucos para este juego.\nCopia los .cht a la carpeta Cheats.",
+[STR_MA_CHEAT_FILE] = "Archivo",
+[STR_MA_CHEAT_CLEAR] = "Desactivar todos",
+[STR_MA_CHEAT_RA_WARN] = "Activar trucos desactiva los\nlogros (RetroAchievements) en esta partida.\n¿Continuar?",
+[STR_MA_CHEAT_OFF_ALL] = "Trucos desactivados",
+// [end]

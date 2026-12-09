@@ -452,3 +452,13 @@ X(STR_NB_FACT_READ_FIRST, "Choose Your Own Adventure began in 1979 with The Cave
 X(STR_NB_FACT_READ_2, "Fighting Fantasy began in 1982 with The Warlock of Firetop Mountain.")
 X(STR_NB_FACT_READ_3, "Most Fighting Fantasy gamebooks have 400 numbered sections, and few paths win.")
 X(STR_NB_FACT_READ_LAST, "Gamebooks number their sections so you can't just peek at the ending. Mostly!")
+
+// Game Info & Cheats extensions (English-only)
+X(STR_INFO_BTN, "INFO")
+X(STR_PLAY, "PLAY")
+X(STR_MA_CHEATS, "Cheats")
+X(STR_MA_NO_CHEATS, "No cheat files found for this game.\nUse Web Manager to fetch or upload .cht files.")
+X(STR_MA_CHEAT_FILE, "File")
+X(STR_MA_CHEAT_CLEAR, "Disable All")
+X(STR_MA_CHEAT_RA_WARN, "Enabling cheats will disable\nRetroAchievements for this session.\nContinue?")
+X(STR_MA_CHEAT_OFF_ALL, "All cheats disabled")

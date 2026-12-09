@@ -17,7 +17,7 @@ LIBS="-lmsettings -lSDL2 -lSDL2_image -lSDL2_ttf -lEGL -lGLESv2 -lGLESv1_CM -lGL
 what=${1:-all}
 if [ $what = all -o $what = minui ]; then
 cd $REPO/src/minui
-$CC minui.c nekobit.c nekobit_ui.c quickmenu.c collections.c keyboard.c ../common/utils.c ../common/api.c ../common/i18n.c ../platform/platform.c \
+$CC minui.c nekobit.c nekobit_ui.c quickmenu.c collections.c keyboard.c gameinfo.c ../common/utils.c ../common/api.c ../common/i18n.c ../platform/platform.c \
   -o $OUT/minui.elf $ARCH -fomit-frame-pointer -I. $INC -DPLATFORM=\"rg35xx\" -DUSE_SDL2 -std=gnu99 -Os $LIB -ldl $LIBS
 fi
 if [ $what = all -o $what = msettings ]; then
@@ -29,7 +29,7 @@ if [ $what = all -o $what = minarch ]; then
 cd $REPO/src/minarch
 SRC=$(make -s -p PLATFORM=rg35xx CROSS_COMPILE=x PREFIX=/x -n 2>/dev/null | sed -n 's/^SOURCE := //p;s/^SOURCE = //p' | head -1)
 RC=$(sed -n '/^RC_SOURCE = /,/^$/p' makefile | grep -o '\$(RC_SRC)/[^ ]*' | sed 's#\$(RC_SRC)#rcheevos/src/src#')
-$CC minarch.c ra_offline.c chd_reader.c ../common/utils.c ../common/api.c ../common/i18n.c ../common/profile.c ../platform/platform.c $RC libchdr/unity.c libchdr/src/libchdr_codec_avhuff.c \
+$CC minarch.c ra_offline.c chd_reader.c cheats.c ../common/utils.c ../common/api.c ../common/i18n.c ../common/profile.c ../platform/platform.c $RC libchdr/unity.c libchdr/src/libchdr_codec_avhuff.c \
   -o $OUT/minarch.elf $ARCH -fomit-frame-pointer -DGL_VERTEX_SHADER -DSTBI_FAILURE_USERMSG -I. -I./libretro-common/include $INC \
   -Ircheevos/src/include -Ircheevos/src/src -Ircheevos/src/src/libretro -Ilibchdr/include -Ilibchdr -Ilibchdr/deps/lzma-26.02/include -Ilibchdr/deps/miniz-3.1.2 -Ilibchdr/deps/zstd-1.5.7 \
   -DPLATFORM=\"rg35xx\" -DUSE_SDL2 -Ofast -std=gnu99 -DRC_DISABLE_LUA -DRC_HASH_NO_ENCRYPTED -DRA_HAS_CHD -DBUILD_DATE=\"$(date +%Y.%m.%d)\" -DBUILD_HASH=\"$(git -C $REPO rev-parse --short HEAD)-usb\" -DLOWRAM_TARGET=1 -flto=4 -Wno-free-nonheap-object \

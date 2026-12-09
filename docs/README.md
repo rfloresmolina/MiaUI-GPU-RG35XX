@@ -14,6 +14,8 @@ Este repositorio es un fork de [miaui-cfw/MiaUI-GPU-RG35XX](https://github.com/m
 | **HDMI** | Espejo de la pantalla en la TV y sonido por HDMI | `hdmid.sh`, `S08hdmi`, `msettings.c` |
 | **USB Diag** | Informe de diagnóstico del puerto USB (`/userdata/usb-diag.txt`) | `Tools/USB Diag.pak` |
 | **Parche del cargador** | Umbral 4300 → 3800 mV (kernel compilado) | `src/kernel-rg35xx/patches/0027-*` |
+| **Teclado y mouse USB** | Menús con flechas/Enter/Esc y rueda/clics; en DOS y computadores, teclado completo y mouse directo al juego (F12 = menú) | `api.c`, `minarch.c` |
+| **Y INFO y trucos** | Ficha del juego con Y (lee `Roms/<sistema>/.media/<juego>.txt`) y menú **Trucos** en el juego (archivos `.cht` en `/userdata/Cheats`). Tomado del [MiaUI RG35XX Unofficial Update Pack](https://github.com/v3n0m3n0/MiaUI-RG35XX-Unofficial-Update-Pack) v1.0.0 de Kamil Brokowski (@v3n0m3n0), **GPL-3.0** | `gameinfo.c`, `cheats.c`, `minui.c`, `minarch.c` |
 
 **Elegir qué usar:** en **Quick Menu → Ajustes**, *Modo host USB* y *Salida HDMI* encienden o apagan cada función al instante, y la elección se mantiene al reiniciar (archivos `usbhost-off` / `hdmi-off` en `/userdata/Profile`). Apagado, su servicio no corre y sus opciones desaparecen del menú.
 

@@ -130,6 +130,8 @@ static struct Core {
     unsigned (*get_region)(void);
     void *(*get_memory_data)(unsigned id);
     size_t (*get_memory_size)(unsigned id);
+    void (*cheat_reset)(void);
+    void (*cheat_set)(unsigned index, bool enabled, const char* code);
     
     // retro_audio_buffer_status_callback_t audio_buffer_status;
 } core;
@@ -251,6 +253,7 @@ static int Zip_inflate(FILE* zip, FILE* dst, size_t size) { // compressed
 ///////////////////////////////////////
 
 #include "ra_offline.h"
+#include "cheats.h"
 #include "profile.h"
 
 static struct Game {
@@ -3139,6 +3142,8 @@ int Core_open(const char* core_path, const char* tag_name) {
     core.get_region = dlsym(core.handle, "retro_get_region");
     core.get_memory_data = dlsym(core.handle, "retro_get_memory_data");
     core.get_memory_size = dlsym(core.handle, "retro_get_memory_size");
+    core.cheat_reset = dlsym(core.handle, "retro_cheat_reset");
+    core.cheat_set = dlsym(core.handle, "retro_cheat_set");
     
     void (*set_environment_callback)(retro_environment_t);
     set_environment_callback = dlsym(core.handle, "retro_set_environment");
@@ -3395,6 +3400,7 @@ enum {
     ITEM_CONT,
     ITEM_ACHIEVEMENTS,
     ITEM_SAVELOAD,
+    ITEM_CHEATS,
     ITEM_OPTS,
     ITEM_QUIT,
     ITEM_RESET,
@@ -3447,6 +3453,7 @@ static struct {
         [ITEM_CONT]         = "Continue",
         [ITEM_ACHIEVEMENTS] = "Achievements",
         [ITEM_SAVELOAD]     = "Save / Load",
+        [ITEM_CHEATS]       = "Cheats",
         [ITEM_OPTS]         = "Options",
         [ITEM_RESET]        = "Reset",
         [ITEM_QUIT]         = "Quit",
@@ -3466,6 +3473,7 @@ static void Menu_buildRows(void) {
     menu.rows[n++] = ITEM_CONT;
     if (RA_isActive()) menu.rows[n++] = ITEM_ACHIEVEMENTS;
     else               menu.rows[n++] = ITEM_SAVELOAD;
+    if (!kids_mode) menu.rows[n++] = ITEM_CHEATS;
     if (!kids_mode) menu.rows[n++] = ITEM_OPTS; // scaling, filters, achievements: not for kids
     menu.rows[n++] = ITEM_RESET;
 
@@ -4204,6 +4212,7 @@ static void Menu_localize(void) {
     menu.items[ITEM_CONT]         = TS(STR_MA_CONTINUE);
     menu.items[ITEM_ACHIEVEMENTS] = TS(STR_QM_ACHIEVEMENTS);
     menu.items[ITEM_SAVELOAD]     = TS(STR_MA_SAVELOAD);
+    menu.items[ITEM_CHEATS]       = TS(STR_MA_CHEATS);
     menu.items[ITEM_OPTS]         = TS(STR_MA_OPTIONS);
     menu.items[ITEM_RESET]        = TS(STR_MA_RESET);
     menu.items[ITEM_QUIT]         = TS(STR_MA_QUIT);
@@ -5343,6 +5352,156 @@ static int Menu_saveLoad(MenuShot* backing) {
     return result;
 }
 
+static int Menu_cheats(MenuShot* backing) {
+    if (Cheats_variantCount() == 0) {
+        Menu_message((char*)T(STR_MA_NO_CHEATS), (char*[]){ "B", (char*)T(STR_BACK), NULL });
+        return 0;
+    }
+
+    int has_var_row = (Cheats_variantCount() > 1) ? 1 : 0;
+    int selected = 0;
+    int start = 0;
+    int dirty = 1;
+    int show_setting = 0;
+    int exit_to_game = 0;
+
+    while (1) {
+        int total_rows = has_var_row + Cheats_count();
+        if (selected >= total_rows) selected = total_rows > 0 ? total_rows - 1 : 0;
+        if (selected < start) start = selected;
+        if (selected >= start + MAIN_ROW_COUNT) start = selected - MAIN_ROW_COUNT + 1;
+        if (start < 0) start = 0;
+
+        GFX_startFrame();
+        uint32_t now = SDL_GetTicks();
+        PAD_poll();
+
+        if (PAD_justPressed(BTN_B)) {
+            break;
+        }
+        if (BTN_WAKE != BTN_MENU && PAD_tappedMenu(now)) {
+            exit_to_game = 1;
+            break;
+        }
+        if (total_rows > 0) {
+            if (PAD_justRepeated(BTN_UP)) {
+                selected = (selected > 0) ? selected - 1 : total_rows - 1;
+                dirty = 1;
+            } else if (PAD_justRepeated(BTN_DOWN)) {
+                selected = (selected + 1 < total_rows) ? selected + 1 : 0;
+                dirty = 1;
+            } else if (PAD_justRepeated(BTN_L1)) {
+                selected -= MAIN_ROW_COUNT;
+                if (selected < 0) selected = 0;
+                dirty = 1;
+            } else if (PAD_justRepeated(BTN_R1)) {
+                selected += MAIN_ROW_COUNT;
+                if (selected >= total_rows) selected = total_rows - 1;
+                dirty = 1;
+            } else if (PAD_justPressed(BTN_X)) {
+                if (Cheats_isSuppressed()) {
+                    if (Menu_confirm((char*)T(STR_MA_CHEAT_RA_WARN))) {
+                        RA_unloadGame();
+                        Cheats_unsuppress();
+                        Menu_buildRows();
+                        Cheats_disableAll();
+                    }
+                } else {
+                    Cheats_disableAll();
+                }
+                dirty = 1;
+            } else if (has_var_row && selected == 0 && (PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT) || PAD_justPressed(BTN_A))) {
+                int vc = Cheats_variantCount();
+                int cur = Cheats_activeVariant();
+                int next = PAD_justRepeated(BTN_LEFT) ? ((cur + vc - 1) % vc) : ((cur + 1) % vc);
+                Cheats_selectVariant(next);
+                dirty = 1;
+            } else if ((!has_var_row || selected > 0) && (PAD_justPressed(BTN_A) || PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT))) {
+                int ci = selected - has_var_row;
+                const CheatEntry* e = Cheats_get(ci);
+                if (e) {
+                    if (Cheats_isSuppressed()) {
+                        if (Menu_confirm((char*)T(STR_MA_CHEAT_RA_WARN))) {
+                            RA_unloadGame();
+                            Cheats_unsuppress();
+                            Menu_buildRows();
+                            Cheats_setEnabled(ci, 1);
+                        }
+                    } else {
+                        Cheats_setEnabled(ci, !e->enable);
+                    }
+                    dirty = 1;
+                }
+            }
+        }
+
+        PWR_update(&dirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
+
+        if (dirty) {
+            Menu_blitBackdrop(backing);
+            int ow = GFX_blitHardwareGroup(screen, show_setting);
+            int ox = SCALE1(PADDING);
+            int oy = SCALE1(PADDING);
+            int end = start + MAIN_ROW_COUNT;
+            if (end > total_rows) end = total_rows;
+
+            for (int r = start; r < end; r++) {
+                int j = r - start;
+                int ry = oy + SCALE1(j * PILL_SIZE);
+                int is_sel = (r == selected);
+                int max_w = screen->w - SCALE1(PADDING * 2) - (j == 0 ? ow : 0);
+
+                char label[256];
+                char val_str[64];
+                if (has_var_row && r == 0) {
+                    const char* vn = Cheats_variantName(Cheats_activeVariant());
+                    snprintf(label, sizeof(label), "%s", T(STR_MA_CHEAT_FILE));
+                    snprintf(val_str, sizeof(val_str), "%s", vn ? vn : "");
+                } else {
+                    const CheatEntry* e = Cheats_get(r - has_var_row);
+                    snprintf(label, sizeof(label), "%s", (e && e->desc && e->desc[0]) ? e->desc : "Cheat");
+                    if (Cheats_isSuppressed()) {
+                        snprintf(val_str, sizeof(val_str), "%s", (e && e->enable) ? "Off*" : "Off");
+                    } else {
+                        snprintf(val_str, sizeof(val_str), "%s", (e && e->enable) ? T(STR_QM_ON) : T(STR_QM_OFF));
+                    }
+                }
+
+                GFX_Text vt = GFX_renderText(font.small, val_str, is_sel ? COLOR_DARK_TEXT : COLOR_LIGHT_TEXT);
+                int max_val_w = max_w / 2;
+                int val_draw_w = MIN(vt.w, max_val_w);
+                int val_w = val_draw_w + SCALE1(BUTTON_PADDING * 2);
+                int lbl_max = max_w - val_w - SCALE1(BUTTON_MARGIN);
+                if (lbl_max < SCALE1(80)) lbl_max = SCALE1(80);
+
+                GFX_Text lt = GFX_renderText(font.large, label, is_sel ? COLOR_BLACK : COLOR_WHITE);
+                int pill_w = MIN(max_w, MIN(lbl_max, lt.w) + val_w + SCALE1(BUTTON_PADDING * 2));
+                if (is_sel) {
+                    GFX_blitPill(ASSET_WHITE_PILL, screen, &(SDL_Rect){ox, ry, pill_w, SCALE1(PILL_SIZE)});
+                }
+                SDL_Rect lc = {0, 0, MIN(lbl_max, lt.w), lt.h};
+                GFX_blitRenderedText(&lt, &lc, screen, ox + SCALE1(BUTTON_PADDING), ry + SCALE1(4));
+                SDL_Rect vc = {0, 0, val_draw_w, vt.h};
+                GFX_blitRenderedText(&vt, &vc, screen, ox + pill_w - val_draw_w - SCALE1(BUTTON_PADDING), ry + SCALE1(7));
+            }
+
+            if (start > 0) Menu_blitScrollArrow(screen, ox, oy, 1);
+            if (end < total_rows) Menu_blitScrollArrow(screen, ox, screen->h - SCALE1(PADDING + PILL_SIZE + BUTTON_SIZE) + oy, 0);
+
+            if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
+            else GFX_blitButtonGroup((char*[]){ "X", (char*)T(STR_MA_CHEAT_CLEAR), NULL }, 0, screen, 0);
+            GFX_blitButtonGroup((char*[]){ "B", (char*)T(STR_BACK), "A", (char*)T(STR_MA_OKAY), NULL }, 1, screen, 1);
+
+            GFX_flip(screen);
+            dirty = 0;
+        }
+        GFX_sync();
+    }
+
+    Cheats_saveIfDirty();
+    return exit_to_game;
+}
+
 static void Menu_loop(void) {
 // [mod keyboard]
     // the menu takes the keyboard and mouse back (input_poll_callback hands
@@ -5509,6 +5668,13 @@ static void Menu_loop(void) {
                 case ITEM_ACHIEVEMENTS:
                     // MENU inside the list skips the pause menu entirely
                     if (Menu_achievementsVisit(backing)) {
+                        status = STATUS_CONT;
+                        show_menu = 0;
+                    }
+                    dirty = 1;
+                break;
+                case ITEM_CHEATS:
+                    if (Menu_cheats(backing)) {
                         status = STATUS_CONT;
                         show_menu = 0;
                     }
@@ -5864,6 +6030,19 @@ int main(int argc , char* argv[]) {
     snd_open = 1;
     SetVolume(GetVolume()); // again, now that the audio is open
     Menu_init();
+    {
+        char rom_stem[256];
+        snprintf(rom_stem, sizeof(rom_stem), "%s", game.name);
+        char* dot = strrchr(rom_stem, '.');
+        if (dot) *dot = '\0';
+        CheatCoreFuncs cfuncs = {
+            .reset = core.cheat_reset,
+            .set = core.cheat_set,
+            .get_mem_data = core.get_memory_data,
+            .get_mem_size = core.get_memory_size,
+        };
+        Cheats_init(CHEATS_PATH, core.tag, rom_stem, cfuncs, RA_isActive());
+    }
     State_resume();
     Menu_initState(); // make ready for state shortcuts
     
@@ -5875,6 +6054,7 @@ int main(int argc , char* argv[]) {
         PROF_BEGIN(PROF_FRAME_TOTAL);
         GFX_startFrame();
         
+        if (Cheats_hasActiveRam()) Cheats_applyFrame();
         PROF_BEGIN(PROF_CORE_RUN);
         PROF_CORE_CALL(Core_run);
         PROF_END(PROF_CORE_RUN);
@@ -5908,6 +6088,7 @@ int main(int argc , char* argv[]) {
     
 finish:
 
+    Cheats_quit();
     RA_unloadGame();
     Game_close();
     Core_unload();
