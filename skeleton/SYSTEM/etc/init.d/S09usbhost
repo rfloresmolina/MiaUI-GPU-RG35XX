@@ -1,0 +1,32 @@
+#!/bin/sh
+#
+# Starts usbhostd (USB sticks, audio/MIDI and pads on the port in host mode)
+#
+
+case "$1" in
+    start)
+        # switched off in Quick Menu -> Settings
+        if [ -f /userdata/Profile/usbhost-off ]; then
+            echo "usbhostd: off (/userdata/Profile/usbhost-off)"
+            exit 0
+        fi
+        # udevd with the input rules, before minui: USB pads plugged later
+        # reach SDL (waited for: a second or so)
+        /usr/sbin/usbhostd.sh udev </dev/null >/dev/null 2>&1
+        # its own session, no console: it outlives the boot scripts
+        setsid /usr/sbin/usbhostd.sh </dev/null >/dev/null 2>&1 &
+    ;;
+    stop)
+        killall usbhostd.sh 2>/dev/null
+    ;;
+    restart|reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+    ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+esac
+
+exit $?

@@ -1,0 +1,85 @@
+{
+  "about": "Modules of the fork, one Pull Request each for official MiaUI. 'files': the files a module owns (new ones, or every change in them is the module's). Changes in shared files are in [mod NAME] blocks. See fork/split.py and docs/MODULOS.md.",
+  "modules": {
+    "hdmi": {
+      "title": "HDMI output: LCD mirrored to the TV, sound through HDMI, games follow the audio route",
+      "deps": [],
+      "files": [
+        "skeleton/SYSTEM/usr/bin/hdmid.sh",
+        "skeleton/SYSTEM/etc/init.d/S08hdmi",
+        "src/libmsettings/msettings.c"
+      ]
+    },
+    "usbhost": {
+      "title": "USB host: usbhostd (sticks, Ethernet, MIDI/audio), Eject USB, USB Diag, on/off switch",
+      "deps": [],
+      "files": [
+        "skeleton/SYSTEM/usr/sbin/usbhostd.sh",
+        "skeleton/SYSTEM/etc/init.d/S09usbhost",
+        "skeleton/SYSTEM/usr/sbin/usbnet.sh",
+        "skeleton/ROMS/Tools/USB Diag.pak/launch.sh",
+        "src/usbhost/test-usbhostd.sh"
+      ]
+    },
+    "pads": {
+      "title": "USB pads: players 2-4 (or 1-3), hot-plugged, in menus; input drivers loaded by usbhostd",
+      "deps": [
+        "usbhost"
+      ],
+      "files": []
+    },
+    "keyboard": {
+      "title": "On-screen keyboard shared by Collections and others (keyboard.c)",
+      "deps": [],
+      "files": [
+        "src/minui/keyboard.c",
+        "src/minui/keyboard.h",
+        "src/minui/collections.c",
+        "src/minui/makefile"
+      ]
+    },
+    "wifi": {
+      "title": "USB WiFi: dongle drivers by id, wpa_supplicant, network picked in the Quick Menu",
+      "deps": [
+        "usbhost",
+        "keyboard"
+      ],
+      "files": [
+        "skeleton/SYSTEM/usr/sbin/wpa_supplicant",
+        "skeleton/SYSTEM/usr/sbin/wpa_cli",
+        "src/wifi/build-wpa_supplicant.sh"
+      ]
+    },
+    "charger": {
+      "title": "Kernel patch 0027: charger wall threshold 4300 -> 3800 mV (measured by hitaloose)",
+      "deps": [],
+      "files": [
+        "src/kernel-rg35xx/patches/0027-atc260x_power-RG35XX-wall-threshold-4300-3800-mV-no-.patch"
+      ]
+    },
+    "fork": {
+      "title": "This fork's own docs, test packaging and tools",
+      "fork_only": true,
+      "deps": [],
+      "files": [
+        ".gitignore",
+        "docs/GUIA-USB-HOST-CONSOLA.md",
+        "docs/README.md",
+        "docs/MODULOS.md",
+        "release/build-usb-update.sh",
+        "release/cross-build.sh",
+        "release/make_update.py",
+        "release/rescue/cfw.sh",
+        "release/updater/launch.sh",
+        "release/updater/local_updater.py",
+        "src/hdmi-update/install.sh",
+        "src/hdmi-update/makepak.sh",
+        "src/hdmi-update/restore.sh",
+        "fork/split.py",
+        "fork/modules.json",
+        ".github/workflows/paks-consola.yml",
+        "release/build-modules.sh"
+      ]
+    }
+  }
+}

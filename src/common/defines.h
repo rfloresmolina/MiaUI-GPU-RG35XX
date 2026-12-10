@@ -27,6 +27,7 @@
 
 #define FAUX_RECENT_PATH SDCARD_PATH "/Recently Played"
 #define COLLECTIONS_PATH SDCARD_PATH "/Collections"
+#define CHEATS_PATH SDCARD_PATH "/Cheats"
 #define RETROACHIVEMENTS_PATH USERDATA_PATH "/retroachievements"
 
 #define LAST_PATH "/tmp/last.txt" // transient

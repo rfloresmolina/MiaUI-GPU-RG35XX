@@ -91,6 +91,49 @@ X(STR_QM_INFO_ADB, "ADB on: connect the cable, then 'adb shell'")
 X(STR_QM_INFO_NET, "IP %s  ·  PC %s")
 X(STR_QM_INFO_NET_NO_PC, "IP %s  ·  waiting for the PC...")
 X(STR_QM_INFO_NO_IP, "Network on - waiting for an IP...")
+// [mod usbhost]
+X(STR_QM_USB_EJECT, "Eject USB drive")
+X(STR_QM_DESC_USB_EJECT, "Writes out what's pending and unmounts the USB\nstick, so it can be pulled out safely.")
+X(STR_QM_EJECT_DONE, "USB drive ejected.\n\nYou can unplug it now.")
+X(STR_QM_EJECT_BUSY, "The USB drive is in use\nand stays mounted.\n\nClose what's using it and try again.")
+X(STR_QM_INFO_DRIVE, "USB drive: %s  ·  /tmp/usb")
+X(STR_QM_INFO_ETH, "Ethernet: %s")
+// [end]
+// [mod wifi]
+X(STR_QM_INFO_WIFI, "WiFi: %s")
+// [end]
+// [mod usbhost]
+X(STR_QM_USBHOST, "USB host")
+X(STR_QM_DESC_USBHOST, "USB sticks, pads, Ethernet and WiFi on the\nUSB port (in Charge Only). Off: none of it.")
+// [end]
+// [mod hdmi]
+X(STR_QM_HDMI, "HDMI output")
+X(STR_QM_DESC_HDMI, "Picture and sound on the TV with an\nHDMI cable. Off: the console's screen only.")
+X(STR_QM_HDMI_RES, "HDMI resolution")
+X(STR_QM_DESC_HDMI_RES, "The TV picture's resolution. Auto: the\nTV's choice. 480p and 576p are 4:3.")
+X(STR_QM_HDMI_TV, "TV only on HDMI")
+X(STR_QM_DESC_HDMI_TV, "With the HDMI cable in, the console's\nscreen turns off: the picture is on the TV only.")
+// [end]
+// [mod wifi]
+X(STR_QM_WIFI, "WiFi network")
+X(STR_QM_DESC_WIFI, "The network the USB WiFi dongle joins:\npick one and type its password.")
+X(STR_QM_WIFI_PICK, "choose")
+X(STR_QM_WIFI_SCANNING, "Looking for WiFi networks...")
+X(STR_QM_WIFI_SCAN_FAILED, "Couldn't look for networks.\n\nIs the WiFi dongle plugged in?")
+X(STR_QM_WIFI_OTHER, "Other network...")
+X(STR_QM_WIFI_NAME, "Network name")
+X(STR_QM_WIFI_PASSWORD, "Password: %s")
+X(STR_QM_WIFI_OPEN_HINT, "No password: OK with nothing typed")
+X(STR_QM_WIFI_PSK_LEN, "A WiFi password has\n8 to 63 characters.")
+X(STR_QM_WIFI_UNSUPPORTED, "This network asks for a user\nand password (WPA-Enterprise)\nor uses WEP: not supported.")
+X(STR_QM_WIFI_JOINING, "Joining %s...\n\nIts IP shows on this page\nonce it's connected.")
+X(STR_QM_WIFI_SAVE_FAILED, "Couldn't save the network.")
+X(STR_QM_WIFI_RESCAN, "SCAN")
+X(STR_QM_WIFI_JOIN, "JOIN")
+// [end]
+// [mod usbhost]
+X(STR_QM_INFO_NO_IP_SHORT, "waiting for an IP...")
+// [end]
 X(STR_QM_SET, "SET")
 X(STR_QM_12_HOUR, "12 HOUR")
 X(STR_QM_24_HOUR, "24 HOUR")
@@ -148,6 +191,12 @@ X(STR_MA_OPT_DEBUG, "Debug HUD")
 X(STR_MA_DESC_DEBUG, "Show frames per second, cpu load,\nresolution, and scaler information.")
 X(STR_MA_OPT_MAXFF, "Max FF Speed")
 X(STR_MA_DESC_MAXFF, "Fast forward will not exceed the\nselected speed (but may be less\ndepending on game and emulator).")
+// [mod pads]
+X(STR_MA_OPT_PADS, "USB Pads")
+X(STR_MA_DESC_PADS, "Where USB pads start: from player 2\n(the console is player 1), or from\nplayer 1 (with the console), for a TV.")
+X(STR_MA_PADS_P2, "Player 2")
+X(STR_MA_PADS_P1, "Player 1")
+// [end]
 X(STR_MA_DESC_ACH_GAME, "Track RetroAchievements in this game.\nOff brings save states back at once,\nOn applies from the next launch.")
 X(STR_MA_NATIVE, "Native")
 X(STR_MA_ASPECT, "Aspect")
@@ -407,3 +456,13 @@ X(STR_NB_FACT_READ_FIRST, "Choose Your Own Adventure began in 1979 with The Cave
 X(STR_NB_FACT_READ_2, "Fighting Fantasy began in 1982 with The Warlock of Firetop Mountain.")
 X(STR_NB_FACT_READ_3, "Most Fighting Fantasy gamebooks have 400 numbered sections, and few paths win.")
 X(STR_NB_FACT_READ_LAST, "Gamebooks number their sections so you can't just peek at the ending. Mostly!")
+
+// Game Info & Cheats extensions (English-only)
+X(STR_INFO_BTN, "INFO")
+X(STR_PLAY, "PLAY")
+X(STR_MA_CHEATS, "Cheats")
+X(STR_MA_NO_CHEATS, "No cheat files found for this game.\nUse Web Manager to fetch or upload .cht files.")
+X(STR_MA_CHEAT_FILE, "File")
+X(STR_MA_CHEAT_CLEAR, "Disable All")
+X(STR_MA_CHEAT_RA_WARN, "Enabling cheats will disable\nRetroAchievements for this session.\nContinue?")
+X(STR_MA_CHEAT_OFF_ALL, "All cheats disabled")

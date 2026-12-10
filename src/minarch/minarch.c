@@ -130,6 +130,8 @@ static struct Core {
     unsigned (*get_region)(void);
     void *(*get_memory_data)(unsigned id);
     size_t (*get_memory_size)(unsigned id);
+    void (*cheat_reset)(void);
+    void (*cheat_set)(unsigned index, bool enabled, const char* code);
     
     // retro_audio_buffer_status_callback_t audio_buffer_status;
 } core;
@@ -251,6 +253,7 @@ static int Zip_inflate(FILE* zip, FILE* dst, size_t size) { // compressed
 ///////////////////////////////////////
 
 #include "ra_offline.h"
+#include "cheats.h"
 #include "profile.h"
 
 static struct Game {
@@ -731,6 +734,13 @@ static char* sync_labels[] = {
     "Audio",
     NULL
 };
+// [mod pads]
+static char* pads_labels[] = { // FE_OPT_PADS: where USB pads start
+    "Player 2",
+    "Player 1",
+    NULL
+};
+// [end]
 static char* max_ff_labels[] = {
     "None",
     "2x",
@@ -754,6 +764,9 @@ enum {
     FE_OPT_DEBUG,
     FE_OPT_MAXFF,
     FE_OPT_ACHIEVEMENTS,
+// [mod pads]
+    FE_OPT_PADS,
+// [end]
     FE_OPT_COUNT,
 };
 
@@ -1142,6 +1155,18 @@ static struct Config {
                 .values = onoff_labels,
                 .labels = onoff_labels,
             },
+// [mod pads]
+            [FE_OPT_PADS] = {
+                .key    = "minarch_external_pads",
+                .name    = "USB Pads",
+                .desc    = "Where USB pads start: from player 2\n(the console is player 1), or from\nplayer 1 (with the console), for a TV.",
+                .default_value = 0,
+                .value = 0,
+                .count = 2,
+                .values = pads_labels,
+                .labels = pads_labels,
+            },
+// [end]
             [FE_OPT_COUNT] = {NULL}
         }
     },
@@ -1233,6 +1258,12 @@ static void Config_syncFrontend(char* key, int value) {
         if (!value && RA_isActive()) RA_unloadGame();
         i = FE_OPT_ACHIEVEMENTS;
     }
+// [mod pads]
+    else if (exactMatch(key,config.frontend.options[FE_OPT_PADS].key)) {
+        PAD_setExternalFirst(value);
+        i = FE_OPT_PADS;
+    }
+// [end]
     if (i==-1) return;
     Option* option = &config.frontend.options[i];
     option->value = value;
@@ -1798,8 +1829,107 @@ static uint32_t keyboard_state[RETROK_LAST];
 static uint32_t current_input_frame = 0;
 static uint32_t buttons = 0; // RETRO_DEVICE_ID_JOYPAD_* buttons
 static int ignore_menu = 0;
+// [mod keyboard]
+// A USB keyboard and mouse straight to cores that take them (DOSBox, the
+// home computers): any core that set a keyboard callback or read the
+// keyboard. Keys go by position (US layout, as DOS without KEYB). F12 stays
+// the menu key; in the menu both go back to driving it like the pad.
+static uint8_t phys_keys[RETROK_LAST];
+static int core_reads_keys = 0;
+static int mouse_x, mouse_y, mouse_w;
+static unsigned kb_retrok(int sc, int sym) {
+    if (sym > 0 && sym < 128) {
+        if (sym >= 'A' && sym <= 'Z') return sym - 'A' + 'a';
+        return sym; // RETROK_* are ASCII for these, as SDL's keycodes
+    }
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) return RETROK_F1 + (sc - SDL_SCANCODE_F1);
+    if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9) return RETROK_KP1 + (sc - SDL_SCANCODE_KP_1);
+    switch (sc) {
+        case SDL_SCANCODE_KP_0: return RETROK_KP0;
+        case SDL_SCANCODE_KP_PERIOD: return RETROK_KP_PERIOD;
+        case SDL_SCANCODE_KP_DIVIDE: return RETROK_KP_DIVIDE;
+        case SDL_SCANCODE_KP_MULTIPLY: return RETROK_KP_MULTIPLY;
+        case SDL_SCANCODE_KP_MINUS: return RETROK_KP_MINUS;
+        case SDL_SCANCODE_KP_PLUS: return RETROK_KP_PLUS;
+        case SDL_SCANCODE_KP_ENTER: return RETROK_KP_ENTER;
+        case SDL_SCANCODE_KP_EQUALS: return RETROK_KP_EQUALS;
+        case SDL_SCANCODE_UP: return RETROK_UP;
+        case SDL_SCANCODE_DOWN: return RETROK_DOWN;
+        case SDL_SCANCODE_LEFT: return RETROK_LEFT;
+        case SDL_SCANCODE_RIGHT: return RETROK_RIGHT;
+        case SDL_SCANCODE_INSERT: return RETROK_INSERT;
+        case SDL_SCANCODE_HOME: return RETROK_HOME;
+        case SDL_SCANCODE_END: return RETROK_END;
+        case SDL_SCANCODE_PAGEUP: return RETROK_PAGEUP;
+        case SDL_SCANCODE_PAGEDOWN: return RETROK_PAGEDOWN;
+        case SDL_SCANCODE_NUMLOCKCLEAR: return RETROK_NUMLOCK;
+        case SDL_SCANCODE_CAPSLOCK: return RETROK_CAPSLOCK;
+        case SDL_SCANCODE_SCROLLLOCK: return RETROK_SCROLLOCK;
+        case SDL_SCANCODE_LSHIFT: return RETROK_LSHIFT;
+        case SDL_SCANCODE_RSHIFT: return RETROK_RSHIFT;
+        case SDL_SCANCODE_LCTRL: return RETROK_LCTRL;
+        case SDL_SCANCODE_RCTRL: return RETROK_RCTRL;
+        case SDL_SCANCODE_LALT: return RETROK_LALT;
+        case SDL_SCANCODE_RALT: return RETROK_RALT;
+        case SDL_SCANCODE_LGUI: return RETROK_LSUPER;
+        case SDL_SCANCODE_RGUI: return RETROK_RSUPER;
+        case SDL_SCANCODE_APPLICATION: return RETROK_MENU;
+        case SDL_SCANCODE_PRINTSCREEN: return RETROK_PRINT;
+        case SDL_SCANCODE_PAUSE: return RETROK_PAUSE;
+        case SDL_SCANCODE_NONUSBACKSLASH: return RETROK_OEM_102;
+        default: return RETROK_UNKNOWN;
+    }
+}
+static uint32_t kb_char(unsigned k, int mod) { // the US character, for the callback
+    int shift = (mod & KMOD_SHIFT) != 0;
+    if (k >= 'a' && k <= 'z') return ((mod & KMOD_CAPS) != 0) != shift ? k - 'a' + 'A' : k;
+    if (k >= 32 && k < 127) {
+        if (!shift) return k;
+        static const char from[] = "1234567890-=[]\\;',./`", to[] = "!@#$%^&*()_+{}|:\"<>?~";
+        const char* p = strchr(from, (int)k);
+        return p ? (uint32_t)(unsigned char)to[p - from] : k;
+    }
+    if (k == RETROK_RETURN || k == RETROK_TAB || k == RETROK_BACKSPACE || k == RETROK_ESCAPE) return k;
+    return 0;
+}
+static int kb_hook(int down, int sc, int sym, int mod) {
+    if (sc == SDL_SCANCODE_F12) return 0; // the menu
+    unsigned k = kb_retrok(sc, sym);
+    if (k == RETROK_UNKNOWN || k >= RETROK_LAST) return 1;
+    phys_keys[k] = down;
+    if (retro_keyboard_cb) {
+        uint16_t m = 0;
+        if (mod & KMOD_SHIFT) m |= RETROKMOD_SHIFT;
+        if (mod & KMOD_CTRL)  m |= RETROKMOD_CTRL;
+        if (mod & KMOD_ALT)   m |= RETROKMOD_ALT;
+        if (mod & KMOD_GUI)   m |= RETROKMOD_META;
+        if (mod & KMOD_NUM)   m |= RETROKMOD_NUMLOCK;
+        if (mod & KMOD_CAPS)  m |= RETROKMOD_CAPSLOCK;
+        retro_keyboard_cb(down, k, down ? kb_char(k, mod) : 0, m);
+    }
+    return 1;
+}
+static void kb_releaseAll(void) { // before the menu takes the keyboard
+    for (unsigned k = 0; k < RETROK_LAST; k++) if (phys_keys[k]) {
+        phys_keys[k] = 0;
+        if (retro_keyboard_cb) retro_keyboard_cb(false, k, 0, 0);
+    }
+}
+// [end]
 static void input_poll_callback(void) {
+// [mod keyboard]
+    PAD_setKeyHook((retro_keyboard_cb || core_reads_keys) ? kb_hook : NULL);
+    PAD_setMouseRaw(1);
+// [end]
+// [mod pads]
+    // in game a USB pad is its own player: only its MENU reaches the
+    // shortcuts and the menu (Menu_loop gives it the rest back)
+    PAD_setExternalUI(0);
+// [end]
     PAD_poll();
+// [mod keyboard]
+    PAD_mouseTake(&mouse_x, &mouse_y, &mouse_w); // this frame's motion
+// [end]
 
     int show_setting = 0;
     PWR_update(NULL, &show_setting, Menu_beforeSleep, Menu_afterSleep);
@@ -1912,12 +2042,42 @@ static void input_poll_callback(void) {
 }
 static int16_t input_state_callback(unsigned port, unsigned device, unsigned index, unsigned id) {
     // id == RETRO_DEVICE_ID_JOYPAD_MASK or RETRO_DEVICE_ID_JOYPAD_*
-    if (port == 0 && device == RETRO_DEVICE_JOYPAD && index == 0) {
-        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return buttons;
-        return (buttons >> id) & 1;
+// [mod pads]
+    // port 0: the built-in pad (as mapped in Controls), plus a USB pad when
+    // they start from player 1; ports 1-3: USB pads (PAD_portButtons)
+    if (port < PAD_PORTS && device == RETRO_DEVICE_JOYPAD && index == 0) {
+        int pressed = PAD_portButtons(port);
+        if (port == 0) pressed |= buttons;
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return pressed;
+        return (pressed >> id) & 1;
+    } else if (port < PAD_PORTS && device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+        return PAD_portAxis(port, index, id); // only USB pads have sticks
+// [else]
+//~    if (port == 0 && device == RETRO_DEVICE_JOYPAD && index == 0) {
+//~        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return buttons;
+//~        return (buttons >> id) & 1;
+// [end]
     } else if (device == RETRO_DEVICE_KEYBOARD) {
+// [mod keyboard]
+        core_reads_keys = 1;
+        if (id < RETROK_LAST && phys_keys[id]) return 1;
+// [end]
         return (keyboard_state[id] == current_input_frame) ? 1 : 0;
     }
+// [mod keyboard]
+    else if (device == RETRO_DEVICE_MOUSE && port == 0) {
+        switch (id) {
+            case RETRO_DEVICE_ID_MOUSE_X: return mouse_x;
+            case RETRO_DEVICE_ID_MOUSE_Y: return mouse_y;
+            case RETRO_DEVICE_ID_MOUSE_LEFT: return (PAD_mouseButtons() & 1) != 0;
+            case RETRO_DEVICE_ID_MOUSE_RIGHT: return (PAD_mouseButtons() & 2) != 0;
+            case RETRO_DEVICE_ID_MOUSE_MIDDLE: return (PAD_mouseButtons() & 4) != 0;
+            case RETRO_DEVICE_ID_MOUSE_WHEELUP: return mouse_w > 0;
+            case RETRO_DEVICE_ID_MOUSE_WHEELDOWN: return mouse_w < 0;
+            default: return 0;
+        }
+    }
+// [end]
     return 0;
 }
 ///////////////////////////////
@@ -2078,6 +2238,9 @@ static void Core_applyTiming(double fps, double sample_rate) {
     }
 }
 
+// [mod pads]
+static unsigned core_ports = 0; // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO's; 0: the core didn't say
+// [end]
 static bool environment_callback(unsigned cmd, void *data) { // copied from picoarch initially
     // LOG_info("environment_callback: %i\n", cmd);
     
@@ -2230,7 +2393,19 @@ static bool environment_callback(unsigned cmd, void *data) { // copied from pico
         retro_keyboard_cb = cb->callback;
         break;
     }
-    // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO 35
+// [mod pads]
+    case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: { /* 35 */
+        // one entry per port the core has, then a {NULL, 0}: only those get
+        // set_controller_port_device (a core needn't check the port number)
+        const struct retro_controller_info* info = (const struct retro_controller_info*)data;
+        core_ports = 0;
+        if (info) while (core_ports < 8 && (info[core_ports].types || info[core_ports].num_types)) core_ports++;
+        LOG_info("core ports: %u\n", core_ports);
+        break;
+    }
+// [else]
+//~    // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO 35
+// [end]
     case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: { /* 36 | RETRO_ENVIRONMENT_EXPERIMENTAL */
         // only consumed by the achievement runtime, which needs the core's
         // address space to resolve the addresses baked into the triggers
@@ -2967,6 +3142,8 @@ int Core_open(const char* core_path, const char* tag_name) {
     core.get_region = dlsym(core.handle, "retro_get_region");
     core.get_memory_data = dlsym(core.handle, "retro_get_memory_data");
     core.get_memory_size = dlsym(core.handle, "retro_get_memory_size");
+    core.cheat_reset = dlsym(core.handle, "retro_cheat_reset");
+    core.cheat_set = dlsym(core.handle, "retro_cheat_set");
     
     void (*set_environment_callback)(retro_environment_t);
     set_environment_callback = dlsym(core.handle, "retro_set_environment");
@@ -3162,7 +3339,15 @@ int Core_load(void) {
     // NOTE: must be called after core.load_game!
     struct retro_system_av_info av_info = {};
     core.get_system_av_info(&av_info);
-    core.set_controller_port_device(0, 1);
+// [mod pads]
+    // USB pads play on 1-3: a joypad is every port's default device, so only
+    // the ports the core says it has are set (port 0 as before if it says none)
+    unsigned ports = core_ports ? core_ports : 1;
+    for (unsigned port = 0; port < ports && port < PAD_PORTS; port++)
+        core.set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+// [else]
+//~    core.set_controller_port_device(0, 1);
+// [end]
     
     
     core.fps = av_info.timing.fps;
@@ -3215,6 +3400,7 @@ enum {
     ITEM_CONT,
     ITEM_ACHIEVEMENTS,
     ITEM_SAVELOAD,
+    ITEM_CHEATS,
     ITEM_OPTS,
     ITEM_QUIT,
     ITEM_RESET,
@@ -3267,6 +3453,7 @@ static struct {
         [ITEM_CONT]         = "Continue",
         [ITEM_ACHIEVEMENTS] = "Achievements",
         [ITEM_SAVELOAD]     = "Save / Load",
+        [ITEM_CHEATS]       = "Cheats",
         [ITEM_OPTS]         = "Options",
         [ITEM_RESET]        = "Reset",
         [ITEM_QUIT]         = "Quit",
@@ -3286,6 +3473,7 @@ static void Menu_buildRows(void) {
     menu.rows[n++] = ITEM_CONT;
     if (RA_isActive()) menu.rows[n++] = ITEM_ACHIEVEMENTS;
     else               menu.rows[n++] = ITEM_SAVELOAD;
+    if (!kids_mode) menu.rows[n++] = ITEM_CHEATS;
     if (!kids_mode) menu.rows[n++] = ITEM_OPTS; // scaling, filters, achievements: not for kids
     menu.rows[n++] = ITEM_RESET;
 
@@ -3983,7 +4171,11 @@ static MenuList options_menu = {
 
 static void Menu_localize(void) {
     #define TS(id) ((char*)T(id))
-    static char* onoff[3], *scaling[5], *sharpness[3], *tearing[4], *sync[3], *overclock[4], *max_ff[9];
+// [mod pads]
+    static char* onoff[3], *scaling[5], *sharpness[3], *tearing[4], *sync[3], *overclock[4], *max_ff[9], *pads[3];
+// [else]
+//~    static char* onoff[3], *scaling[5], *sharpness[3], *tearing[4], *sync[3], *overclock[4], *max_ff[9];
+// [end]
     onoff[0] = TS(STR_QM_OFF); onoff[1] = TS(STR_QM_ON);
     scaling[SCALE_NATIVE] = TS(STR_MA_NATIVE); scaling[SCALE_ASPECT] = TS(STR_MA_ASPECT);
     scaling[SCALE_FULLSCREEN] = TS(STR_MA_FULLSCREEN); scaling[SCALE_CROPPED] = TS(STR_MA_CROPPED);
@@ -3992,6 +4184,9 @@ static void Menu_localize(void) {
     sync[0] = TS(STR_MA_VIDEO); sync[1] = TS(STR_MA_AUDIO);
     overclock[0] = TS(STR_MA_POWERSAVE); overclock[1] = TS(STR_MA_NORMAL); overclock[2] = TS(STR_MA_PERFORMANCE);
     max_ff[0] = TS(STR_MA_NONE);
+// [mod pads]
+    pads[0] = TS(STR_MA_PADS_P2); pads[1] = TS(STR_MA_PADS_P1);
+// [end]
     for (int i=1; i<8; i++) max_ff[i] = max_ff_labels[i]; // 2x..8x
 
     static const struct { int opt; int name; int desc; char** labels; } fe[] = {
@@ -4003,6 +4198,9 @@ static void Menu_localize(void) {
         {FE_OPT_DEBUG,     STR_MA_OPT_DEBUG,     STR_MA_DESC_DEBUG,     onoff},
         {FE_OPT_MAXFF,     STR_MA_OPT_MAXFF,     STR_MA_DESC_MAXFF,     max_ff},
         {FE_OPT_ACHIEVEMENTS, STR_QM_ACHIEVEMENTS, STR_MA_DESC_ACH_GAME, onoff},
+// [mod pads]
+        {FE_OPT_PADS,      STR_MA_OPT_PADS,      STR_MA_DESC_PADS,      pads},
+// [end]
     };
     for (int i=0; i<(int)(sizeof(fe)/sizeof(fe[0])); i++) {
         Option* option = &config.frontend.options[fe[i].opt];
@@ -4014,6 +4212,7 @@ static void Menu_localize(void) {
     menu.items[ITEM_CONT]         = TS(STR_MA_CONTINUE);
     menu.items[ITEM_ACHIEVEMENTS] = TS(STR_QM_ACHIEVEMENTS);
     menu.items[ITEM_SAVELOAD]     = TS(STR_MA_SAVELOAD);
+    menu.items[ITEM_CHEATS]       = TS(STR_MA_CHEATS);
     menu.items[ITEM_OPTS]         = TS(STR_MA_OPTIONS);
     menu.items[ITEM_RESET]        = TS(STR_MA_RESET);
     menu.items[ITEM_QUIT]         = TS(STR_MA_QUIT);
@@ -5153,7 +5352,164 @@ static int Menu_saveLoad(MenuShot* backing) {
     return result;
 }
 
+static int Menu_cheats(MenuShot* backing) {
+    if (Cheats_variantCount() == 0) {
+        Menu_message((char*)T(STR_MA_NO_CHEATS), (char*[]){ "B", (char*)T(STR_BACK), NULL });
+        return 0;
+    }
+
+    int has_var_row = (Cheats_variantCount() > 1) ? 1 : 0;
+    int selected = 0;
+    int start = 0;
+    int dirty = 1;
+    int show_setting = 0;
+    int exit_to_game = 0;
+
+    while (1) {
+        int total_rows = has_var_row + Cheats_count();
+        if (selected >= total_rows) selected = total_rows > 0 ? total_rows - 1 : 0;
+        if (selected < start) start = selected;
+        if (selected >= start + MAIN_ROW_COUNT) start = selected - MAIN_ROW_COUNT + 1;
+        if (start < 0) start = 0;
+
+        GFX_startFrame();
+        uint32_t now = SDL_GetTicks();
+        PAD_poll();
+
+        if (PAD_justPressed(BTN_B)) {
+            break;
+        }
+        if (BTN_WAKE != BTN_MENU && PAD_tappedMenu(now)) {
+            exit_to_game = 1;
+            break;
+        }
+        if (total_rows > 0) {
+            if (PAD_justRepeated(BTN_UP)) {
+                selected = (selected > 0) ? selected - 1 : total_rows - 1;
+                dirty = 1;
+            } else if (PAD_justRepeated(BTN_DOWN)) {
+                selected = (selected + 1 < total_rows) ? selected + 1 : 0;
+                dirty = 1;
+            } else if (PAD_justRepeated(BTN_L1)) {
+                selected -= MAIN_ROW_COUNT;
+                if (selected < 0) selected = 0;
+                dirty = 1;
+            } else if (PAD_justRepeated(BTN_R1)) {
+                selected += MAIN_ROW_COUNT;
+                if (selected >= total_rows) selected = total_rows - 1;
+                dirty = 1;
+            } else if (PAD_justPressed(BTN_X)) {
+                if (Cheats_isSuppressed()) {
+                    if (Menu_confirm((char*)T(STR_MA_CHEAT_RA_WARN))) {
+                        RA_unloadGame();
+                        Cheats_unsuppress();
+                        Menu_buildRows();
+                        Cheats_disableAll();
+                    }
+                } else {
+                    Cheats_disableAll();
+                }
+                dirty = 1;
+            } else if (has_var_row && selected == 0 && (PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT) || PAD_justPressed(BTN_A))) {
+                int vc = Cheats_variantCount();
+                int cur = Cheats_activeVariant();
+                int next = PAD_justRepeated(BTN_LEFT) ? ((cur + vc - 1) % vc) : ((cur + 1) % vc);
+                Cheats_selectVariant(next);
+                dirty = 1;
+            } else if ((!has_var_row || selected > 0) && (PAD_justPressed(BTN_A) || PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT))) {
+                int ci = selected - has_var_row;
+                const CheatEntry* e = Cheats_get(ci);
+                if (e) {
+                    if (Cheats_isSuppressed()) {
+                        if (Menu_confirm((char*)T(STR_MA_CHEAT_RA_WARN))) {
+                            RA_unloadGame();
+                            Cheats_unsuppress();
+                            Menu_buildRows();
+                            Cheats_setEnabled(ci, 1);
+                        }
+                    } else {
+                        Cheats_setEnabled(ci, !e->enable);
+                    }
+                    dirty = 1;
+                }
+            }
+        }
+
+        PWR_update(&dirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
+
+        if (dirty) {
+            Menu_blitBackdrop(backing);
+            int ow = GFX_blitHardwareGroup(screen, show_setting);
+            int ox = SCALE1(PADDING);
+            int oy = SCALE1(PADDING);
+            int end = start + MAIN_ROW_COUNT;
+            if (end > total_rows) end = total_rows;
+
+            for (int r = start; r < end; r++) {
+                int j = r - start;
+                int ry = oy + SCALE1(j * PILL_SIZE);
+                int is_sel = (r == selected);
+                int max_w = screen->w - SCALE1(PADDING * 2) - (j == 0 ? ow : 0);
+
+                char label[256];
+                char val_str[64];
+                if (has_var_row && r == 0) {
+                    const char* vn = Cheats_variantName(Cheats_activeVariant());
+                    snprintf(label, sizeof(label), "%s", T(STR_MA_CHEAT_FILE));
+                    snprintf(val_str, sizeof(val_str), "%s", vn ? vn : "");
+                } else {
+                    const CheatEntry* e = Cheats_get(r - has_var_row);
+                    snprintf(label, sizeof(label), "%s", (e && e->desc && e->desc[0]) ? e->desc : "Cheat");
+                    if (Cheats_isSuppressed()) {
+                        snprintf(val_str, sizeof(val_str), "%s", (e && e->enable) ? "Off*" : "Off");
+                    } else {
+                        snprintf(val_str, sizeof(val_str), "%s", (e && e->enable) ? T(STR_QM_ON) : T(STR_QM_OFF));
+                    }
+                }
+
+                GFX_Text vt = GFX_renderText(font.small, val_str, is_sel ? COLOR_DARK_TEXT : COLOR_LIGHT_TEXT);
+                int max_val_w = max_w / 2;
+                int val_draw_w = MIN(vt.w, max_val_w);
+                int val_w = val_draw_w + SCALE1(BUTTON_PADDING * 2);
+                int lbl_max = max_w - val_w - SCALE1(BUTTON_MARGIN);
+                if (lbl_max < SCALE1(80)) lbl_max = SCALE1(80);
+
+                GFX_Text lt = GFX_renderText(font.large, label, is_sel ? COLOR_BLACK : COLOR_WHITE);
+                int pill_w = MIN(max_w, MIN(lbl_max, lt.w) + val_w + SCALE1(BUTTON_PADDING * 2));
+                if (is_sel) {
+                    GFX_blitPill(ASSET_WHITE_PILL, screen, &(SDL_Rect){ox, ry, pill_w, SCALE1(PILL_SIZE)});
+                }
+                SDL_Rect lc = {0, 0, MIN(lbl_max, lt.w), lt.h};
+                GFX_blitRenderedText(&lt, &lc, screen, ox + SCALE1(BUTTON_PADDING), ry + SCALE1(4));
+                SDL_Rect vc = {0, 0, val_draw_w, vt.h};
+                GFX_blitRenderedText(&vt, &vc, screen, ox + pill_w - val_draw_w - SCALE1(BUTTON_PADDING), ry + SCALE1(7));
+            }
+
+            if (start > 0) Menu_blitScrollArrow(screen, ox, oy, 1);
+            if (end < total_rows) Menu_blitScrollArrow(screen, ox, screen->h - SCALE1(PADDING + PILL_SIZE + BUTTON_SIZE) + oy, 0);
+
+            if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
+            else GFX_blitButtonGroup((char*[]){ "X", (char*)T(STR_MA_CHEAT_CLEAR), NULL }, 0, screen, 0);
+            GFX_blitButtonGroup((char*[]){ "B", (char*)T(STR_BACK), "A", (char*)T(STR_MA_OKAY), NULL }, 1, screen, 1);
+
+            GFX_flip(screen);
+            dirty = 0;
+        }
+        GFX_sync();
+    }
+
+    Cheats_saveIfDirty();
+    return exit_to_game;
+}
+
 static void Menu_loop(void) {
+// [mod keyboard]
+    // the menu takes the keyboard and mouse back (input_poll_callback hands
+    // them to the core again)
+    kb_releaseAll();
+    PAD_setKeyHook(NULL);
+    PAD_setMouseRaw(0);
+// [end]
     // the core may have kept drawing after its last frame went out
     if (hwr.active) PLAT_hwRestoreState();
 
@@ -5180,6 +5536,9 @@ static void Menu_loop(void) {
     
     fast_forward = 0; // TODO: I can't remember why I do this but I find it kinda annoying...
     PWR_enableAutosleep();
+// [mod pads]
+    PAD_setExternalUI(1); // a USB pad drives the menu too
+// [end]
     PAD_reset();
     
     // if (!HAS_POWER_BUTTON && !HAS_POWEROFF_BUTTON) {
@@ -5309,6 +5668,13 @@ static void Menu_loop(void) {
                 case ITEM_ACHIEVEMENTS:
                     // MENU inside the list skips the pause menu entirely
                     if (Menu_achievementsVisit(backing)) {
+                        status = STATUS_CONT;
+                        show_menu = 0;
+                    }
+                    dirty = 1;
+                break;
+                case ITEM_CHEATS:
+                    if (Menu_cheats(backing)) {
                         status = STATUS_CONT;
                         show_menu = 0;
                     }
@@ -5664,6 +6030,19 @@ int main(int argc , char* argv[]) {
     snd_open = 1;
     SetVolume(GetVolume()); // again, now that the audio is open
     Menu_init();
+    {
+        char rom_stem[256];
+        snprintf(rom_stem, sizeof(rom_stem), "%s", game.name);
+        char* dot = strrchr(rom_stem, '.');
+        if (dot) *dot = '\0';
+        CheatCoreFuncs cfuncs = {
+            .reset = core.cheat_reset,
+            .set = core.cheat_set,
+            .get_mem_data = core.get_memory_data,
+            .get_mem_size = core.get_memory_size,
+        };
+        Cheats_init(CHEATS_PATH, core.tag, rom_stem, cfuncs, RA_isActive());
+    }
     State_resume();
     Menu_initState(); // make ready for state shortcuts
     
@@ -5675,6 +6054,7 @@ int main(int argc , char* argv[]) {
         PROF_BEGIN(PROF_FRAME_TOTAL);
         GFX_startFrame();
         
+        if (Cheats_hasActiveRam()) Cheats_applyFrame();
         PROF_BEGIN(PROF_CORE_RUN);
         PROF_CORE_CALL(Core_run);
         PROF_END(PROF_CORE_RUN);
@@ -5687,6 +6067,9 @@ int main(int argc , char* argv[]) {
         if (show_menu) Menu_loop();
         
         trackFPS();
+// [mod hdmi]
+        SND_checkDevice(); // follow hdmid's audio route: TV, speaker or headphones
+// [end]
         PROF_END(PROF_FRAME_TOTAL);
         
         // TODO: this is working as expected 
@@ -5705,6 +6088,7 @@ int main(int argc , char* argv[]) {
     
 finish:
 
+    Cheats_quit();
     RA_unloadGame();
     Game_close();
     Core_unload();

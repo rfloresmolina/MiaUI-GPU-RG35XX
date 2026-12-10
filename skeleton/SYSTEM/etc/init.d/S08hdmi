@@ -1,0 +1,28 @@
+#!/bin/sh
+#
+# Starts hdmid (HDMI mirror + audio routing)
+#
+
+case "$1" in
+    start)
+        # switched off in Quick Menu -> Settings
+        if [ -f /userdata/Profile/hdmi-off ]; then
+            echo "hdmid: off (/userdata/Profile/hdmi-off)"
+            exit 0
+        fi
+        /usr/bin/hdmid.sh &
+    ;;
+    stop)
+        killall hdmid.sh 2>/dev/null
+    ;;
+    restart|reload)
+        "$0" stop
+        sleep 1
+        "$0" start
+    ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+esac
+
+exit $?

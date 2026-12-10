@@ -18,6 +18,7 @@
 #include "nekobit_ui.h"
 #include "quickmenu.h"
 #include "collections.h"
+#include "gameinfo.h"
 
 
 static SDL_Surface *screen = NULL; // Must be assigned externally
@@ -33,7 +34,7 @@ static int thumbnail_radius = 8;
 // them into textures (GL is main thread only) and keeps the most recent ones
 // in art_cache, so going back to something already seen doesn't decode it
 // again. Art is asked for only after the selection has
-// rested for 600ms (200ms at the root) and no scroll button is held, so
+// rested for 100ms (200ms at the root; 600ms upstream) and no scroll button is held, so
 // scrolling stays plain text.
 
 static pthread_t thumb_thread;
@@ -938,7 +939,11 @@ static int restore_end = 0;
 
 ///////////////////////////////////////
 
-#define MAX_RECENTS 24 // a multiple of all menu rows
+// [mod recents]
+#define MAX_RECENTS 48 // a multiple of all menu rows (6); room for a curated list
+// [else]
+//~#define MAX_RECENTS 24 // a multiple of all menu rows
+// [end]
 static void saveRecents(void)
 {
     FILE *file = fopen(RECENT_PATH, "w");
@@ -2337,11 +2342,14 @@ int main(int argc, char *argv[])
     // game art for the selected entry: what it should show, and what has
     // been asked for (from the cache or the loader) since it last changed
     int had_thumb = 0;
+    int has_desc = 0;
     int ox = 0;
     char wanted_bg_path[MAX_PATH] = {0};
     char wanted_thumb_path[MAX_PATH] = {0};
+    char wanted_desc_path[MAX_PATH] = {0};
     char asked_bg_path[MAX_PATH] = {0};
     char asked_thumb_path[MAX_PATH] = {0};
+    char asked_desc_path[MAX_PATH] = {0};
 
     uint32_t update_timer = SDL_GetTicks();
 
@@ -2402,6 +2410,21 @@ int main(int argc, char *argv[])
                 NekoBit_navigate(&action.target);
                 update_timer = now;
                 if (top->entries->count > 0)
+                    readyResume(top->entries->items[top->selected]);
+            }
+        }
+        else if (GI_isOpen())
+        {
+            int launch_req = 0;
+            if (GI_input(&launch_req))
+                dirty = 1;
+            if (launch_req && total > 0)
+            {
+                update_timer = now;
+                Entry_open(top->entries->items[top->selected]);
+                total = top->entries->count;
+                dirty = 1;
+                if (total > 0)
                     readyResume(top->entries->items[top->selected]);
             }
         }
@@ -2493,6 +2516,16 @@ int main(int argc, char *argv[])
             {
                 openCollections();
                 dirty = 1;
+            }
+            else if (held == HOLD_NONE && stack->count > 1 && has_desc && total > 0 && PAD_justPressed(BTN_Y))
+            {
+                Entry *entry = top->entries->items[top->selected];
+                char *name = entry->name;
+                trimSortingMeta(&name);
+                char clean_title[MAX_PATH];
+                snprintf(clean_title, sizeof(clean_title), "%s", entry->unique ? entry->unique : name);
+                if (GI_open(clean_title, "", wanted_desc_path, shown_thumb ? &shown_thumb->image : NULL))
+                    dirty = 1;
             }
             else if (held == HOLD_DELETE && PAD_justPressed(BTN_X))
             {
@@ -2674,7 +2707,13 @@ int main(int argc, char *argv[])
         // Ask for the selected entry's art once the selection has rested
         // (never while a scroll button is held): what is cached shows
         // straight away, the rest goes to the loader
-        int wait = stack->count == 1 ? 200 : 600;
+// [mod artwait]
+        // 100ms in a game list (600 upstream): a screenshot of 288px or less
+        // decodes in a few ms, and a held scroll button still asks for nothing
+        int wait = stack->count == 1 ? 200 : 100;
+// [else]
+//~        int wait = stack->count == 1 ? 200 : 600;
+// [end]
         int scrolling = PAD_isPressed(BTN_UP) || PAD_isPressed(BTN_DOWN) || PAD_isPressed(BTN_LEFT) ||
                         PAD_isPressed(BTN_RIGHT) || PAD_isPressed(BTN_L1) || PAD_isPressed(BTN_R1);
         if (!scrolling && now - update_timer >= wait)
@@ -2711,6 +2750,13 @@ int main(int argc, char *argv[])
                     else
                         strcpy(load_thumb, wanted_thumb_path);
                 }
+            }
+            if (strcmp(asked_desc_path, wanted_desc_path))
+            {
+                strcpy(asked_desc_path, wanted_desc_path);
+                has_desc = (wanted_desc_path[0] && access(wanted_desc_path, R_OK) == 0) ? 1 : 0;
+                if (has_desc)
+                    dirty = 1;
             }
             if (load_bg[0] || load_thumb[0])
             {
@@ -2777,6 +2823,7 @@ int main(int argc, char *argv[])
 
                 char bg_path[MAX_PATH] = {0};
                 char thumbpath[MAX_PATH] = {0};
+                char descpath[MAX_PATH] = {0};
 
                 // folder-specific background
                 if (entry->type == ENTRY_DIR)
@@ -2784,7 +2831,7 @@ int main(int argc, char *argv[])
                     snprintf(bg_path, sizeof(bg_path), "%s/.media/bg.png", tmp_path);
                 }
 
-                // Thumbnail logic
+                // Thumbnail & description logic
                 if ((entry->type == ENTRY_ROM)||(entry->type == ENTRY_DIR))
                 {
                     char res_copy[MAX_PATH];
@@ -2799,6 +2846,8 @@ int main(int argc, char *argv[])
                             *dot = '\0';
 
                         snprintf(thumbpath, sizeof(thumbpath), "%s/.media/%s.png", rompath, res_copy);
+                        if (stack->count > 1 && (entry->type == ENTRY_ROM || entry->type == ENTRY_DIR))
+                            snprintf(descpath, sizeof(descpath), "%s/.media/%s.txt", rompath, res_copy);
                     }
                 }
 
@@ -2817,11 +2866,17 @@ int main(int argc, char *argv[])
                     shown_thumb = NULL;
                     had_thumb = 0;
                 }
+                if (strcmp(wanted_desc_path, descpath))
+                {
+                    strcpy(wanted_desc_path, descpath);
+                    asked_desc_path[0] = '\0';
+                    has_desc = 0;
+                }
             }
 
             // the folder background goes under everything, the battery and
             // brightness pill included (it used to be drawn over them)
-            if (!QM_isOpen() && !NBUI_isOpen() && !CM_isOpen() && !delete_confirm)
+            if (!QM_isOpen() && !NBUI_isOpen() && !CM_isOpen() && !GI_isOpen() && !delete_confirm)
                 Art_draw(shown_bg, 0, 0);
 
             int ow = GFX_blitHardwareGroup(screen, show_setting);
@@ -2837,6 +2892,10 @@ int main(int argc, char *argv[])
             else if (CM_isOpen())
             {
                 CM_draw(screen, show_setting, ow);
+            }
+            else if (GI_isOpen())
+            {
+                GI_draw(screen, show_setting);
             }
             else if (delete_confirm)
             {
@@ -2940,8 +2999,12 @@ int main(int argc, char *argv[])
                     lw = GFX_blitButtonGroup((char *[]){"Y", (char *)T(STR_FAV), NULL}, 0, screen, 0);
                 else if (held == HOLD_DELETE)
                     lw = GFX_blitButtonGroup((char *[]){"X", (char *)T(STR_DELETE), NULL}, 0, screen, 0);
+                else if (can_resume && stack->count > 1 && has_desc)
+                    lw = GFX_blitButtonGroup((char *[]){"X", (char *)T(STR_RESUME), "Y", (char *)T(STR_INFO_BTN), NULL}, 1, screen, 0);
                 else if (can_resume)
                     lw = GFX_blitButtonGroup((char *[]){"X", (char *)T(STR_RESUME), NULL}, 0, screen, 0);
+                else if (stack->count > 1 && has_desc)
+                    lw = GFX_blitButtonGroup((char *[]){"Y", (char *)T(STR_INFO_BTN), NULL}, 0, screen, 0);
                 else
                     lw = GFX_blitButtonGroup((char *[]){
                                             BTN_SLEEP == BTN_POWER ? "POWER" : "MENU",

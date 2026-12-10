@@ -19,6 +19,9 @@
 #include "i18n.h"
 #include "nekobit.h"
 #include "quickmenu.h"
+// [mod wifi]
+#include "keyboard.h"
+// [end]
 
 // The one way the USB port is set up: usbnet.sh <adb|adbnet|net|off>. It
 // tears the old mode down safely, so modes switch live, takes a few seconds,
@@ -28,6 +31,43 @@
 #define QM_USB_TIMEOUT 60 // s: a switch takes under 15; past this the port isn't answering
 #define QM_USB_IF "rndis0"
 #define QM_USB_LEASES "/tmp/udhcpd.leases" // usbnet.sh's DHCP server: the PC's address
+// [mod usbhost]
+// usbhostd.sh: what it mounted from the port in host mode ("mount sda1 <dir>
+// <fs>" lines), and how to unmount it all before the stick is pulled out
+#define QM_USBHOST "/usr/sbin/usbhostd.sh"
+#define QM_USBHOST_STATE "/tmp/usbhost.state"
+// [end]
+// [mod wifi]
+#define QM_WIFI_SCAN "/tmp/wifi-scan" // usbhostd.sh wifi-scan: wpa_cli's scan_results
+#define QM_WIFI_MAX 32 // networks listed, strongest first
+#define QM_WIFI_SCAN_TIMEOUT 20 // s: a scan takes about 5
+// [end]
+// [mod usbhost|hdmi]
+// the fork's services, each with a switch in Settings: a file in the profile
+// turns it off (its init script then doesn't start it at boot either)
+// [end]
+// [mod usbhost]
+#define QM_USBHOST_INIT "/etc/init.d/S09usbhost"
+#define QM_USBHOST_OFF USERDATA_PATH "/usbhost-off"
+// [end]
+// [mod hdmi]
+#define QM_HDMI_INIT "/etc/init.d/S08hdmi"
+#define QM_HDMI_OFF USERDATA_PATH "/hdmi-off" // also read by msettings' GetHDMI
+#define QM_HDMI_TV_ONLY USERDATA_PATH "/hdmi-tv-only" // hdmid: the LCD off while on HDMI
+#define QM_HDMI_RES USERDATA_PATH "/hdmi-res" // hdmid: the HDMI mode, read every second
+// what hdmid takes; with no file it uses hdmi.conf's HDMI_RES (default 480p)
+static const char* hdmi_res[] = {"auto", "480p", "576p", "720p", "1080p"};
+#define HDMI_RES_COUNT 5
+#define HDMI_RES_DEFAULT 1
+static int qm_hdmiRes(void) {
+    char buf[16] = "";
+    getFile(QM_HDMI_RES, buf, sizeof(buf));
+    buf[strcspn(buf, "\r\n")] = '\0';
+    for (int i = 0; i < HDMI_RES_COUNT; i++)
+        if (!strcmp(buf, hdmi_res[i])) return i;
+    return HDMI_RES_DEFAULT;
+}
+// [end]
 #define QM_24HOUR_PATH USERDATA_PATH "/show_24hour" // shared with the Clock tool
 #define QM_DATE_PATH USERDATA_PATH "/clock_date" // "1" day and month, "2" full date; none: time only
 
@@ -52,12 +92,37 @@ static const struct {
     [ITEM_CLOCK]        = {ASSET_CLOCK,   STR_QM_CLOCK,        1},
 };
 
-enum { SCR_ROW, SCR_SETTINGS, SCR_ACHIEVEMENTS, SCR_NETWORK, SCR_CLOCK, SCR_ABOUT, SCR_CONFIRM, SCR_MESSAGE, SCR_USB_BUSY, SCR_COUNT };
+// [mod wifi]
+enum { SCR_ROW, SCR_SETTINGS, SCR_ACHIEVEMENTS, SCR_NETWORK, SCR_CLOCK, SCR_ABOUT, SCR_CONFIRM, SCR_MESSAGE, SCR_USB_BUSY,
+       SCR_WIFI_SCAN, SCR_WIFI_LIST, SCR_WIFI_KB, SCR_COUNT };
+// [else]
+//~enum { SCR_ROW, SCR_SETTINGS, SCR_ACHIEVEMENTS, SCR_NETWORK, SCR_CLOCK, SCR_ABOUT, SCR_CONFIRM, SCR_MESSAGE, SCR_USB_BUSY, SCR_COUNT };
+// [end]
 
 // the rows of the option pages
-enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME, SET_RESET_NB, SET_COUNT };
+// [mod usbhost|hdmi]
+enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME,
+// [mod usbhost]
+       SET_USBHOST, // the fork's services: on/off
+// [end]
+// [mod hdmi]
+       SET_HDMI, SET_HDMI_RES, SET_HDMI_TV,
+// [end]
+       SET_RESET_NB, SET_COUNT };
+// [else]
+//~enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME, SET_RESET_NB, SET_COUNT };
+// [end]
 enum { RA_ENABLED, RA_SOUND, RA_NOTIFY, RA_COUNT };
-enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF, NET_COUNT };
+// [mod usbhost]
+enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF,
+// [mod wifi]
+       NET_WIFI, // only with a WiFi dongle
+// [end]
+       NET_EJECT, // only with a stick mounted
+       NET_COUNT };
+// [else]
+//~enum { NET_ADB, NET_ADB_NET, NET_ONLY, NET_OFF, NET_COUNT };
+// [end]
 static const struct {
     int label;
     int desc;
@@ -68,6 +133,12 @@ static const struct {
     [NET_ADB_NET] = {STR_QM_ADB_NET,  STR_QM_DESC_ADB_NET,  USB_MODE_NET,      "adbnet"},
     [NET_ONLY]    = {STR_QM_NET_ONLY, STR_QM_DESC_NET_ONLY, USB_MODE_NET_ONLY, "net"},
     [NET_OFF]     = {STR_QM_USB_OFF,  STR_QM_DESC_USB_OFF,  USB_MODE_NONE,     "off"},
+// [mod wifi]
+    [NET_WIFI]    = {STR_QM_WIFI,      STR_QM_DESC_WIFI,      -1,              NULL}, // usbhostd.sh wifi-scan, wifi-set
+// [end]
+// [mod usbhost]
+    [NET_EJECT]   = {STR_QM_USB_EJECT, STR_QM_DESC_USB_EJECT, -1,              NULL}, // usbhostd.sh eject
+// [end]
 };
 
 enum { CONFIRM_KIDS, CONFIRM_NB, CONFIRM_NB2, CONFIRM_USB };
@@ -119,6 +190,29 @@ static struct {
         int stuck; // past QM_USB_TIMEOUT: said so, still reaped when it ends
         int rc; // its exit code, for the message when it fails
     } usb;
+// [mod usbhost]
+    char drive[64]; // the USB stick's mounted partitions, "sda1, sda2"; empty: none
+    char eth[64]; // USB Ethernet or WiFi: its IP (or "waiting..."); empty: none
+// [end]
+// [mod wifi]
+    int eth_wifi; // ...and it is WiFi
+    struct {
+        int present; // a WiFi dongle is up (usbhostd's "wifi" line)
+        char conf[132]; // the network it is set to join; empty: none
+        pid_t pid; // usbhostd.sh wifi-scan, running
+        uint32_t started;
+        struct { char ssid[132]; int signal; int secure; } nets[QM_WIFI_MAX]; // secure: 0 open, 1 password, 2 not supported
+        int count;
+        int sel, start; // in the list; count = Other network
+        char ssid[132]; // the one being joined
+        int hidden; // typed by hand: it may not broadcast its name
+        int typing_ssid; // the keyboard: its name (Other network), else its password
+        KB kb;
+    } wifi;
+// [end]
+// [mod usbhost]
+    uint32_t drive_at;
+// [end]
     char dialog[256]; // a confirmation put together on the spot
     struct { int year, month, day, hour, minute, second, cursor; } clock; // cursor: a place in qm_clockOrder()
 } qm;
@@ -252,6 +346,319 @@ static void qm_startUSB(int row) {
     qm.screen = SCR_USB_BUSY;
 }
 
+// [mod usbhost]
+// The partitions usbhostd.sh has mounted, from its state file; returns 1
+// if that changed
+static void qm_driveState(char* out, size_t size) { // what qm_readDrive read, to see a change
+    int n = snprintf(out, size, "%s|%s", qm.drive, qm.eth);
+    if (n < 0 || (size_t)n >= size) return;
+// [mod wifi]
+    snprintf(out + n, size - n, "|%d|%d|%s", qm.eth_wifi, qm.wifi.present, qm.wifi.conf);
+// [end]
+}
+static int qm_readDrive(void) {
+    char was[sizeof(qm.drive) + sizeof(qm.eth) + 200]; // + the WiFi part
+    qm_driveState(was, sizeof(was));
+    qm.drive[0] = qm.eth[0] = '\0';
+// [mod wifi]
+    qm.wifi.conf[0] = '\0';
+    qm.eth_wifi = qm.wifi.present = 0;
+// [end]
+    // switched off: its last state file may still be there
+    FILE* f = exists(QM_USBHOST_OFF) ? NULL : fopen(QM_USBHOST_STATE, "r");
+    if (f) {
+        char line[256], part[32], ip[INET_ADDRSTRLEN] = "", netif[32] = "";
+        int has_ip = 0;
+        while (fgets(line, sizeof(line), f)) {
+            if (sscanf(line, "mount %31s", part) == 1) {
+                size_t n = strlen(qm.drive);
+                snprintf(qm.drive + n, sizeof(qm.drive) - n, "%s%s", n ? ", " : "", part);
+            }
+            // one adapter: "net eth0 192.168.1.50" (no IP yet: "net eth0").
+            // The first one with an IP, else the first one: an Ethernet
+            // adapter with no cable must not hide the WiFi's address
+            else if ((!qm.eth[0] || !has_ip) && (ip[0] = '\0', sscanf(line, "net %31s %15s", part, ip) >= 1)
+                     && (!qm.eth[0] || ip[0])) {
+                snprintf(qm.eth, sizeof(qm.eth), "%s", ip[0] ? ip : T(STR_QM_INFO_NO_IP_SHORT));
+                snprintf(netif, sizeof(netif), "%s", part);
+                has_ip = ip[0] != '\0';
+// [mod wifi]
+                qm.eth_wifi = 0; // set again by this adapter's "wifi" line
+// [end]
+            }
+// [mod wifi]
+            // "wifi wlan0 <ssid>" (no network set: nothing after the name)
+            else if (sscanf(line, "wifi %31s", part) == 1) {
+                if (!qm.wifi.present) {
+                    qm.wifi.present = 1;
+                    char* ssid = line + 5 + strlen(part);
+                    while (*ssid == ' ') ssid++;
+                    ssid[strcspn(ssid, "\n")] = '\0';
+                    snprintf(qm.wifi.conf, sizeof(qm.wifi.conf), "%s", ssid);
+                }
+                if (netif[0] && !strcmp(part, netif)) qm.eth_wifi = 1;
+            }
+// [end]
+        }
+        fclose(f);
+    }
+    char is[sizeof(was)];
+    qm_driveState(is, sizeof(is));
+    return strcmp(was, is) != 0;
+}
+
+// usbhostd.sh eject: sync and unmount. A few seconds at most (the sync), so
+// waited for here; it leaves busy partitions mounted, and says so.
+static void qm_ejectUSB(void) {
+    LOG_info("Quick Menu: %s eject\n", QM_USBHOST);
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execl("/bin/sh", "sh", QM_USBHOST, "eject", (char*)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    qm_readDrive();
+    qm.back = SCR_NETWORK;
+    qm_dialog(SCR_MESSAGE, qm.drive[0] ? STR_QM_EJECT_BUSY : STR_QM_EJECT_DONE);
+}
+
+// [mod wifi]
+///////////////////////////////////////
+// WiFi: a scan (usbhostd.sh wifi-scan, in the background), the networks it
+// found, the keyboard for a password (or a hidden network's name), then
+// usbhostd.sh wifi-set, which writes wifi.conf and joins
+
+static void qm_wifiScan(void) {
+    if (qm.wifi.pid) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execl("/bin/sh", "sh", QM_USBHOST, "wifi-scan", (char*)NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        qm.back = SCR_NETWORK;
+        qm_dialog(SCR_MESSAGE, STR_QM_WIFI_SCAN_FAILED);
+        return;
+    }
+    qm.wifi.pid = pid;
+    qm.wifi.started = SDL_GetTicks();
+    qm.screen = SCR_WIFI_SCAN;
+}
+
+// the list's rows on screen, between the title and the hints
+static int qm_wifiRows(void) {
+    int top = SCALE1(PADDING + PILL_SIZE + 10);
+    int bottom = FIXED_HEIGHT - SCALE1(PADDING + PILL_SIZE + 4);
+    int n = (bottom - top) / SCALE1(BUTTON_SIZE);
+    return n < 1 ? 1 : n;
+}
+
+// wpa_cli writes a name's odd bytes escaped (printf_encode): \\ \" \e \n
+// \r \t \xHH; back to the bytes
+static void qm_wifiUnescape(const char* in, char* out, size_t size) {
+    size_t n = 0;
+    while (*in && n + 1 < size) {
+        char c = *in++;
+        if (c == '\\' && *in) {
+            char e = *in++;
+            switch (e) {
+            case 'n': c = '\n'; break;
+            case 'r': c = '\r'; break;
+            case 't': c = '\t'; break;
+            case 'e': c = 27; break;
+            case 'x': {
+                unsigned v = 0;
+                int digits = 0;
+                while (digits < 2 && ((*in >= '0' && *in <= '9') || (*in >= 'a' && *in <= 'f') || (*in >= 'A' && *in <= 'F'))) {
+                    v = v * 16 + (*in <= '9' ? *in - '0' : (*in | 0x20) - 'a' + 10);
+                    in++;
+                    digits++;
+                }
+                c = (char)v;
+                break;
+            }
+            default: c = e; break; // \\ and \"
+            }
+        }
+        if (!c) break; // a NUL in a name: the rest can't be used
+        out[n++] = c;
+    }
+    out[n] = '\0';
+}
+
+// bssid, frequency, signal, flags, ssid: one line each, tab-separated, after
+// a header. A name seen on several access points: once, at its strongest.
+static void qm_wifiLoad(void) {
+    qm.wifi.count = 0;
+    qm.wifi.sel = qm.wifi.start = 0;
+    FILE* f = fopen(QM_WIFI_SCAN, "r");
+    if (!f) return;
+    char line[512];
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return; } // the header
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char* field[5] = {line};
+        int n = 1;
+        for (char* c = line; *c && n < 5; c++)
+            if (*c == '\t') {
+                *c = '\0';
+                field[n++] = c + 1;
+            }
+        if (n < 5 || !field[4][0]) continue; // a hidden network: no name to show
+        char ssid[132];
+        qm_wifiUnescape(field[4], ssid, sizeof(ssid));
+        if (!ssid[0]) continue;
+        int signal = atoi(field[2]);
+        const char* flags = field[3];
+        int secure = strstr(flags, "EAP") || strstr(flags, "WEP") ? 2 : strstr(flags, "PSK") ? 1 : 0;
+        int i;
+        for (i = 0; i < qm.wifi.count; i++)
+            if (!strcmp(qm.wifi.nets[i].ssid, ssid)) break;
+        if (i < qm.wifi.count) {
+            if (signal > qm.wifi.nets[i].signal) qm.wifi.nets[i].signal = signal;
+            continue;
+        }
+        if (qm.wifi.count == QM_WIFI_MAX) {
+            // full: it takes the weakest one's place if it's stronger
+            int weakest = 0;
+            for (int j = 1; j < qm.wifi.count; j++)
+                if (qm.wifi.nets[j].signal < qm.wifi.nets[weakest].signal) weakest = j;
+            if (signal <= qm.wifi.nets[weakest].signal) continue;
+            i = weakest;
+        }
+        else i = qm.wifi.count++;
+        snprintf(qm.wifi.nets[i].ssid, sizeof(qm.wifi.nets[i].ssid), "%s", ssid);
+        qm.wifi.nets[i].signal = signal;
+        qm.wifi.nets[i].secure = secure;
+    }
+    fclose(f);
+    // strongest first (a few dozen at most: insertion sort)
+    for (int i = 1; i < qm.wifi.count; i++)
+        for (int j = i; j > 0 && qm.wifi.nets[j].signal > qm.wifi.nets[j - 1].signal; j--) {
+            __typeof__(qm.wifi.nets[0]) t = qm.wifi.nets[j];
+            qm.wifi.nets[j] = qm.wifi.nets[j - 1];
+            qm.wifi.nets[j - 1] = t;
+        }
+    // the network set: where the cursor starts
+    for (int i = 0; i < qm.wifi.count; i++)
+        if (!strcmp(qm.wifi.nets[i].ssid, qm.wifi.conf)) qm.wifi.sel = i;
+    int rows = qm_wifiRows();
+    if (qm.wifi.sel >= rows) qm.wifi.start = qm.wifi.sel - rows + 1;
+}
+
+// usbhostd.sh wifi-set, with the network in its environment (a password on
+// a command line would show in ps). It waits for the old wpa_supplicant to
+// stop (a few seconds at most): waited for here, as eject is.
+static void qm_wifiSave(const char* psk) {
+    LOG_info("Quick Menu: WiFi network %s%s\n", qm.wifi.ssid, qm.wifi.hidden ? " (hidden)" : "");
+    int status = -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        setenv("WIFI_NEW_SSID", qm.wifi.ssid, 1);
+        setenv("WIFI_NEW_PSK", psk, 1);
+        setenv("WIFI_NEW_HIDDEN", qm.wifi.hidden ? "1" : "0", 1);
+        execl("/bin/sh", "sh", QM_USBHOST, "wifi-set", (char*)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, &status, 0);
+    memset(qm.wifi.kb.text, 0, sizeof(qm.wifi.kb.text)); // the password: not kept
+    qm_readDrive();
+    qm.screen = SCR_NETWORK;
+    qm_dialog(SCR_MESSAGE, pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? STR_QM_WIFI_JOINING : STR_QM_WIFI_SAVE_FAILED);
+}
+
+static void qm_wifiPick(void) {
+    if (qm.wifi.sel == qm.wifi.count) { // Other network: its name first
+        qm.wifi.hidden = 1;
+        qm.wifi.typing_ssid = 1;
+        KB_open(&qm.wifi.kb, KB_SET_TEXT, 32, NULL);
+        qm.screen = SCR_WIFI_KB;
+        return;
+    }
+    __typeof__(qm.wifi.nets[0])* net = &qm.wifi.nets[qm.wifi.sel];
+    snprintf(qm.wifi.ssid, sizeof(qm.wifi.ssid), "%s", net->ssid);
+    qm.wifi.hidden = 0;
+    if (net->secure == 2) {
+        qm_dialog(SCR_MESSAGE, STR_QM_WIFI_UNSUPPORTED);
+        return;
+    }
+    if (net->secure == 0) {
+        qm_wifiSave("");
+        return;
+    }
+    qm.wifi.typing_ssid = 0;
+    KB_open(&qm.wifi.kb, KB_SET_TEXT, 64, NULL);
+    qm.screen = SCR_WIFI_KB;
+}
+
+// OK on the keyboard: a name goes on to its password; a password of 8 to 63
+// characters (or 64 hex digits) joins. A hidden network with no password
+// typed is an open one.
+static void qm_wifiTyped(void) {
+    char* text = qm.wifi.kb.text;
+    if (qm.wifi.typing_ssid) {
+        if (!text[0]) return;
+        snprintf(qm.wifi.ssid, sizeof(qm.wifi.ssid), "%s", text);
+        qm.wifi.typing_ssid = 0;
+        KB_open(&qm.wifi.kb, KB_SET_TEXT, 64, NULL);
+        return;
+    }
+    int n = strlen(text);
+    int hex = n == 64;
+    for (int i = 0; hex && i < n; i++)
+        if (!strchr("0123456789abcdefABCDEF", text[i])) hex = 0;
+    if (n == 0 && qm.wifi.hidden) qm_wifiSave("");
+    else if ((n >= 8 && n <= 63) || hex) qm_wifiSave(text);
+    else qm_dialog(SCR_MESSAGE, STR_QM_WIFI_PSK_LEN);
+}
+
+static int qm_wifiListInput(void) {
+    int count = qm.wifi.count + 1; // the networks, then Other network
+    int* sel = &qm.wifi.sel;
+    if (PAD_justRepeated(BTN_UP)) *sel = (*sel + count - 1) % count;
+    else if (PAD_justRepeated(BTN_DOWN)) *sel = (*sel + 1) % count;
+    else if (PAD_justPressed(BTN_A)) qm_wifiPick();
+    else if (PAD_justPressed(BTN_X)) qm_wifiScan();
+    else if (PAD_justPressed(BTN_B)) qm.screen = SCR_NETWORK;
+    else return 0;
+    int rows = qm_wifiRows();
+    if (*sel < qm.wifi.start) qm.wifi.start = *sel;
+    else if (*sel >= qm.wifi.start + rows) qm.wifi.start = *sel - rows + 1;
+    return 1;
+}
+
+static int qm_wifiKBInput(void) {
+    switch (KB_input(&qm.wifi.kb)) {
+    case KB_DONE: qm_wifiTyped(); return 1;
+    case KB_CANCEL: qm.screen = SCR_WIFI_LIST; return 1;
+    case KB_MOVED: return 1;
+    }
+    return 0;
+}
+
+// [end]
+// [end]
 ///////////////////////////////////////
 
 static void qm_refreshItems(void) {
@@ -310,6 +717,10 @@ void QM_openTools(void) {
 
 static void qm_close(void) {
     qm.open = 0;
+// [mod wifi]
+    memset(qm.wifi.kb.text, 0, sizeof(qm.wifi.kb.text)); // a password half typed: not kept
+    if (qm.screen == SCR_WIFI_KB) qm.screen = SCR_ROW;
+// [end]
     if (qm.settings_dirty) SaveSettings();
     if (qm.language_dirty) I18N_save(I18N_code(I18N_index()));
     qm.settings_dirty = qm.language_dirty = 0;
@@ -330,14 +741,39 @@ static int qm_rows(int screen, int* rows) {
     int n = 0;
     switch (screen) {
     case SCR_SETTINGS:
-        for (int i = 0; i < SET_COUNT; i++)
-            if (!(qm.kids && i == SET_RESET_NB)) rows[n++] = i;
+// [mod usbhost|hdmi]
+        for (int i = 0; i < SET_COUNT; i++) {
+            // system options: not in Kids Mode; a service's switch only if it is installed
+            if (qm.kids && i == SET_RESET_NB) continue;
+// [mod usbhost]
+            if (i == SET_USBHOST && (qm.kids || !exists(QM_USBHOST_INIT))) continue;
+// [end]
+// [mod hdmi]
+            if (i == SET_HDMI && (qm.kids || !exists(QM_HDMI_INIT))) continue;
+            if ((i == SET_HDMI_TV || i == SET_HDMI_RES) && (qm.kids || !exists(QM_HDMI_INIT) || exists(QM_HDMI_OFF))) continue;
+// [end]
+            rows[n++] = i;
+        }
+// [else]
+//~        for (int i = 0; i < SET_COUNT; i++)
+//~            if (!(qm.kids && i == SET_RESET_NB)) rows[n++] = i;
+// [end]
         break;
     case SCR_ACHIEVEMENTS:
         for (int i = 0; i < RA_COUNT; i++) rows[n++] = i;
         break;
     case SCR_NETWORK:
-        for (int i = 0; i < NET_COUNT; i++) rows[n++] = i;
+// [mod usbhost]
+        for (int i = 0; i < NET_COUNT; i++) {
+            if (i == NET_EJECT && !qm.drive[0]) continue;
+// [mod wifi]
+            if (i == NET_WIFI && !qm.wifi.present) continue;
+// [end]
+            rows[n++] = i;
+        }
+// [else]
+//~        for (int i = 0; i < NET_COUNT; i++) rows[n++] = i;
+// [end]
         break;
     }
     return n;
@@ -346,7 +782,18 @@ static int qm_rows(int screen, int* rows) {
 static int qm_rowLabel(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS: {
-        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_SLEEP_POWER, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_QM_SET_TIME, STR_NB_MENU_RESET};
+// [mod usbhost|hdmi]
+        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_SLEEP_POWER, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_QM_SET_TIME,
+// [mod usbhost]
+                                           STR_QM_USBHOST,
+// [end]
+// [mod hdmi]
+                                           STR_QM_HDMI, STR_QM_HDMI_RES, STR_QM_HDMI_TV,
+// [end]
+                                           STR_NB_MENU_RESET};
+// [else]
+//~        static const int ids[SET_COUNT] = {STR_QM_LANGUAGE, STR_QM_SLEEP_POWER, STR_QM_CLOCK_DATE, STR_QM_KIDS_MODE, STR_QM_SET_TIME, STR_NB_MENU_RESET};
+// [end]
         return ids[row];
     }
     case SCR_ACHIEVEMENTS: {
@@ -360,7 +807,18 @@ static int qm_rowLabel(int screen, int row) {
 static int qm_rowDesc(int screen, int row) {
     switch (screen) {
     case SCR_SETTINGS: {
-        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_SLEEP_POWER, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_SET_TIME, STR_QM_DESC_RESET_NB};
+// [mod usbhost|hdmi]
+        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_SLEEP_POWER, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_SET_TIME,
+// [mod usbhost]
+                                           STR_QM_DESC_USBHOST,
+// [end]
+// [mod hdmi]
+                                           STR_QM_DESC_HDMI, STR_QM_DESC_HDMI_RES, STR_QM_DESC_HDMI_TV,
+// [end]
+                                           STR_QM_DESC_RESET_NB};
+// [else]
+//~        static const int ids[SET_COUNT] = {STR_QM_DESC_LANGUAGE, STR_QM_DESC_SLEEP_POWER, STR_QM_DESC_CLOCK_DATE, STR_QM_DESC_KIDS_MODE, STR_QM_DESC_SET_TIME, STR_QM_DESC_RESET_NB};
+// [end]
         return ids[row];
     }
     case SCR_ACHIEVEMENTS: {
@@ -381,10 +839,27 @@ static int qm_valueCount(int screen, int row) {
         case SET_SLEEP: return AUTO_SLEEP_COUNT;
         case SET_CLOCK_DATE: return DATE_COUNT;
         case SET_KIDS: return 2;
+// [mod usbhost]
+        case SET_USBHOST: return 2;
+// [end]
+// [mod hdmi]
+        case SET_HDMI: return 2;
+        case SET_HDMI_RES: return HDMI_RES_COUNT;
+        case SET_HDMI_TV: return 2;
+// [end]
         }
         return 0; // Change Time / Date and Reset NekoBit only do something
     case SCR_ACHIEVEMENTS: return row == RA_NOTIFY ? NOTIFY_COUNT : 2;
-    case SCR_NETWORK: return 3; // see qm_valueText
+// [mod usbhost]
+    case SCR_NETWORK:
+        if (row == NET_EJECT) return 1;
+// [mod wifi]
+        if (row == NET_WIFI) return 1;
+// [end]
+        return 3; // see qm_valueText
+// [else]
+//~    case SCR_NETWORK: return 3; // see qm_valueText
+// [end]
     }
     return 0;
 }
@@ -397,6 +872,14 @@ static int qm_valueIndex(int screen, int row) {
         case SET_SLEEP: return qm_min(qm_max(GetAutoSleep(), 0), AUTO_SLEEP_COUNT - 1);
         case SET_CLOCK_DATE: return qm.clock_date;
         case SET_KIDS: return qm.kids;
+// [mod usbhost]
+        case SET_USBHOST: return !exists(QM_USBHOST_OFF);
+// [end]
+// [mod hdmi]
+        case SET_HDMI: return !exists(QM_HDMI_OFF);
+        case SET_HDMI_RES: return qm_hdmiRes();
+        case SET_HDMI_TV: return exists(QM_HDMI_TV_ONLY);
+// [end]
         }
         return 0;
     case SCR_ACHIEVEMENTS:
@@ -406,6 +889,12 @@ static int qm_valueIndex(int screen, int row) {
         }
         return qm_min(qm_max(GetRANotify(), 0), NOTIFY_COUNT - 1);
     case SCR_NETWORK: // 0 enable, 1 active, 2 being enabled
+// [mod usbhost]
+        if (row == NET_EJECT) return 0;
+// [end]
+// [mod wifi]
+        if (row == NET_WIFI) return 0;
+// [end]
         if (qm.usb.pid) return qm.usb.row == row ? 2 : 0;
         return USB_getMode() == net_rows[row].mode ? 1 : 0;
     }
@@ -426,7 +915,22 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
             break;
         }
         case SET_CLOCK_DATE: snprintf(out, size, "%s", T(date_labels[i])); break;
-        case SET_KIDS: snprintf(out, size, "%s", T(i ? STR_QM_ON : STR_QM_OFF)); break;
+// [mod hdmi]
+        case SET_HDMI_RES: snprintf(out, size, "%s", i ? hdmi_res[i] : "Auto"); break;
+// [end]
+// [mod usbhost|hdmi]
+        case SET_KIDS:
+// [mod usbhost]
+        case SET_USBHOST:
+// [end]
+// [mod hdmi]
+        case SET_HDMI:
+        case SET_HDMI_TV:
+// [end]
+            snprintf(out, size, "%s", T(i ? STR_QM_ON : STR_QM_OFF)); break;
+// [else]
+//~        case SET_KIDS: snprintf(out, size, "%s", T(i ? STR_QM_ON : STR_QM_OFF)); break;
+// [end]
         }
         break;
     case SCR_ACHIEVEMENTS:
@@ -435,7 +939,15 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
         break;
     case SCR_NETWORK: {
         static const int ids[3] = {STR_QM_ENABLE, STR_QM_ACTIVE, STR_QM_ACTIVATING};
-        snprintf(out, size, "%s", T(ids[i]));
+// [mod usbhost]
+        if (row == NET_EJECT) snprintf(out, size, "%s", qm.drive);
+// [mod wifi]
+        else if (row == NET_WIFI) snprintf(out, size, "%s", qm.wifi.conf[0] ? qm.wifi.conf : T(STR_QM_WIFI_PICK));
+// [end]
+        else snprintf(out, size, "%s", T(ids[i]));
+// [else]
+//~        snprintf(out, size, "%s", T(ids[i]));
+// [end]
         break;
     }
     }
@@ -445,6 +957,37 @@ static int qm_wrap(int value, int count) {
     return (value % count + count) % count;
 }
 
+// [mod usbhost|hdmi]
+// A service of the fork on or off, at once and for later boots: the file
+// that keeps it off, then its init script (stop takes it all down: usbhostd
+// unmounts the sticks and drops the network; hdmid puts the LCD and the
+// speaker back). The script is waited for; the daemon it starts goes on in
+// its own session.
+static void qm_setService(const char* init, const char* off_path, int on) {
+    if (on) unlink(off_path);
+    else putFile((char*)off_path, "");
+    LOG_info("Quick Menu: %s %s\n", init, on ? "start" : "stop");
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execl("/bin/sh", "sh", init, on ? "start" : "stop", (char*)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    sync();
+// [mod usbhost]
+    qm_readDrive();
+// [end]
+}
+
+// [end]
 // LEFT/RIGHT (and A on a row with values): dir -1 or 1
 static void qm_change(int screen, int row, int dir) {
     switch (screen) {
@@ -470,6 +1013,25 @@ static void qm_change(int screen, int row, int dir) {
             // on, with a word on how to get out; off only with the combo (A)
             if (!qm.kids) qm_dialog(SCR_CONFIRM, CONFIRM_KIDS);
             break;
+// [mod usbhost]
+        case SET_USBHOST:
+            qm_setService(QM_USBHOST_INIT, QM_USBHOST_OFF, exists(QM_USBHOST_OFF));
+            break;
+// [end]
+// [mod hdmi]
+        case SET_HDMI:
+            qm_setService(QM_HDMI_INIT, QM_HDMI_OFF, exists(QM_HDMI_OFF));
+            break;
+        case SET_HDMI_RES: // hdmid looks at the file every second
+            putFile(QM_HDMI_RES, (char*)hdmi_res[qm_wrap(qm_hdmiRes() + dir, HDMI_RES_COUNT)]);
+            sync();
+            break;
+        case SET_HDMI_TV: // hdmid looks for the file every second
+            if (exists(QM_HDMI_TV_ONLY)) unlink(QM_HDMI_TV_ONLY);
+            else putFile(QM_HDMI_TV_ONLY, "");
+            sync();
+            break;
+// [end]
         }
         break;
     case SCR_ACHIEVEMENTS:
@@ -512,6 +1074,18 @@ static void qm_activate(int screen, int row) {
         qm_change(screen, row, 1);
         break;
     case SCR_NETWORK: {
+// [mod usbhost]
+        if (row == NET_EJECT) {
+            if (!qm.usb.pid) qm_ejectUSB();
+            break;
+        }
+// [end]
+// [mod wifi]
+        if (row == NET_WIFI) {
+            qm_wifiScan();
+            break;
+        }
+// [end]
         // live: from whatever it is now, once the last switch is over
         int from = USB_getMode(), to = net_rows[row].mode;
         if (qm.usb.pid || from == to) break;
@@ -670,6 +1244,16 @@ int QM_input(int* action) {
 
     if (qm.screen == SCR_CLOCK) return qm_clockInput();
 
+// [mod wifi]
+    if (qm.screen == SCR_WIFI_SCAN) { // B: not waited for (still reaped)
+        if (!PAD_justPressed(BTN_B)) return 0;
+        qm.screen = SCR_NETWORK;
+        return 1;
+    }
+    if (qm.screen == SCR_WIFI_LIST) return qm_wifiListInput();
+    if (qm.screen == SCR_WIFI_KB) return qm_wifiKBInput();
+
+// [end]
     if (qm.screen == SCR_ROW) {
         if (PAD_justRepeated(BTN_LEFT)) qm.item = qm_wrap(qm.item - 1, qm.shown_count);
         else if (PAD_justRepeated(BTN_RIGHT)) qm.item = qm_wrap(qm.item + 1, qm.shown_count);
@@ -705,7 +1289,11 @@ int QM_input(int* action) {
         return 0;
     }
 
-    int rows[SET_COUNT];
+// [mod usbhost|wifi]
+    int rows[(int)SET_COUNT > (int)NET_COUNT ? (int)SET_COUNT : (int)NET_COUNT];
+// [else]
+//~    int rows[SET_COUNT];
+// [end]
     int count = qm_rows(qm.screen, rows);
     int* sel = &qm.sel[qm.screen];
     if (*sel >= count) *sel = count - 1;
@@ -750,8 +1338,42 @@ int QM_update(void) {
             }
         }
     }
+// [mod wifi]
+    if (qm.wifi.pid) {
+        int status;
+        if (waitpid(qm.wifi.pid, &status, WNOHANG) == qm.wifi.pid) {
+            qm.wifi.pid = 0;
+            int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            LOG_info("Quick Menu: wifi-scan -> %i\n", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+            if (qm.screen == SCR_WIFI_SCAN) {
+                if (ok) {
+                    qm_wifiLoad();
+                    qm.screen = SCR_WIFI_LIST;
+                }
+                else {
+                    qm.screen = SCR_NETWORK;
+                    qm_dialog(SCR_MESSAGE, STR_QM_WIFI_SCAN_FAILED);
+                }
+            }
+            dirty = 1;
+        }
+        else if (qm.screen == SCR_WIFI_SCAN && now - qm.wifi.started >= QM_WIFI_SCAN_TIMEOUT * 1000) {
+            qm.screen = SCR_NETWORK; // not waited for any longer, still reaped above
+            qm_dialog(SCR_MESSAGE, STR_QM_WIFI_SCAN_FAILED);
+            dirty = 1;
+        }
+    }
+// [end]
     if (!qm.open) return dirty;
 
+// [mod usbhost]
+    // a stick plugged in or pulled out while the menu is open
+    if (!qm.drive_at || now - qm.drive_at >= 1000) {
+        if (qm_readDrive()) dirty = 1;
+        qm.drive_at = now;
+    }
+
+// [end]
     if (USB_hasNetwork(USB_getMode()) && (!qm.ip_at || now - qm.ip_at >= 2000)) {
         char was[sizeof(qm.ip) + sizeof(qm.pc)];
         snprintf(was, sizeof(was), "%s %s", qm.ip, qm.pc);
@@ -807,21 +1429,52 @@ static void qm_drawTime(SDL_Surface* dst) {
 }
 
 // a page's name, top left: its icon and label in a pill, darker, as NekoBit's
-static void qm_drawTitle(SDL_Surface* dst, int item) {
-    GFX_Text text = GFX_renderText(font.large, T(items[item].label), COLOR_DARK_TEXT);
+// [mod wifi]
+static void qm_drawTitleText(SDL_Surface* dst, int item, const char* label) {
+    char fit[256];
+    GFX_truncateText(font.large, label, fit, dst->w / 2, 0); // the time is on the right
+    GFX_Text text = GFX_renderText(font.large, fit, COLOR_DARK_TEXT);
+// [else]
+//~static void qm_drawTitle(SDL_Surface* dst, int item) {
+//~    GFX_Text text = GFX_renderText(font.large, T(items[item].label), COLOR_DARK_TEXT);
+// [end]
     int icon_w = SCALE1(PILL_SIZE - BUTTON_PADDING);
     int w = SCALE1(BUTTON_PADDING / 2) + icon_w + text.w + SCALE1(BUTTON_PADDING);
     GFX_blitPill(ASSET_DARK_GRAY_PILL, dst, &(SDL_Rect){SCALE1(PADDING), SCALE1(PADDING), w, SCALE1(PILL_SIZE)});
     GFX_blitAssetScaled(items[item].icon, dst, &(SDL_Rect){SCALE1(PADDING + BUTTON_PADDING / 2), SCALE1(PADDING), icon_w, SCALE1(PILL_SIZE)}, 1, COLOR_DARK_TEXT);
     GFX_blitRenderedText(&text, NULL, dst, SCALE1(PADDING + BUTTON_PADDING / 2) + icon_w, SCALE1(PADDING) + (SCALE1(PILL_SIZE) - text.h) / 2);
 }
+// [mod wifi]
+static void qm_drawTitle(SDL_Surface* dst, int item) {
+    qm_drawTitleText(dst, item, T(items[item].label));
+}
+// [end]
 
 // what USB is doing, a line of small text centred at y
 static void qm_drawUSBInfo(SDL_Surface* dst, int y) {
     int mode = USB_getMode();
-    if (mode == USB_MODE_NONE) return;
+// [mod usbhost]
     char line[128];
-    if (mode == USB_MODE_ADB) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_ADB));
+    if (mode == USB_MODE_NONE) {
+        if (!qm.drive[0] && !qm.eth[0]) return;
+        // "Ethernet: 192.168.1.50  ·  USB drive: sda1  ·  /tmp/usb", either part alone
+        char eth[64] = "", drive[64] = "";
+        if (qm.eth[0]) {
+            int label = STR_QM_INFO_ETH;
+// [mod wifi]
+            if (qm.eth_wifi) label = STR_QM_INFO_WIFI;
+// [end]
+            snprintf(eth, sizeof(eth), T(label), qm.eth);
+        }
+        if (qm.drive[0]) snprintf(drive, sizeof(drive), T(STR_QM_INFO_DRIVE), qm.drive);
+        snprintf(line, sizeof(line), "%s%s%s", eth, eth[0] && drive[0] ? "  ·  " : "", drive);
+    }
+    else if (mode == USB_MODE_ADB) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_ADB));
+// [else]
+//~    if (mode == USB_MODE_NONE) return;
+//~    char line[128];
+//~    if (mode == USB_MODE_ADB) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_ADB));
+// [end]
     else if (!qm.ip[0]) snprintf(line, sizeof(line), "%s", T(STR_QM_INFO_NO_IP));
     else if (qm.pc[0]) snprintf(line, sizeof(line), T(STR_QM_INFO_NET), qm.ip, qm.pc);
     else snprintf(line, sizeof(line), T(STR_QM_INFO_NET_NO_PC), qm.ip);
@@ -864,7 +1517,11 @@ static void qm_drawPage(SDL_Surface* dst, int show_setting) {
     };
     qm_drawTitle(dst, page_items[qm.screen]);
 
-    int rows[SET_COUNT];
+// [mod usbhost|wifi]
+    int rows[(int)SET_COUNT > (int)NET_COUNT ? (int)SET_COUNT : (int)NET_COUNT];
+// [else]
+//~    int rows[SET_COUNT];
+// [end]
     int count = qm_rows(qm.screen, rows);
     int sel = qm_min(qm.sel[qm.screen], count - 1);
     char value[64];
@@ -927,6 +1584,9 @@ static void qm_drawDialog(SDL_Surface* dst, int show_setting) {
     char text[256];
     if (qm.screen == SCR_CONFIRM && qm.confirm == CONFIRM_USB) snprintf(text, sizeof(text), "%s", qm.dialog);
     else if (qm.screen == SCR_MESSAGE && qm.message == STR_QM_USB_FAILED) snprintf(text, sizeof(text), T(STR_QM_USB_FAILED), qm.usb.rc);
+// [mod wifi]
+    else if (qm.screen == SCR_MESSAGE && qm.message == STR_QM_WIFI_JOINING) snprintf(text, sizeof(text), T(STR_QM_WIFI_JOINING), qm.wifi.ssid);
+// [end]
     else snprintf(text, sizeof(text), "%s", T(qm.screen == SCR_CONFIRM ? confirms[qm.confirm] : qm.message));
     GFX_blitMessage(font.medium, text, dst, &(SDL_Rect){0, SCALE1(PADDING), dst->w, dst->h - SCALE1(PILL_SIZE + PADDING)});
 
@@ -1050,6 +1710,72 @@ static void qm_drawClock(SDL_Surface* dst, int show_setting) {
     GFX_blitButtonGroup((char*[]){"B", (char*)T(STR_BACK), "A", (char*)T(STR_QM_SET), NULL}, 1, dst, 1);
 }
 
+// [mod wifi]
+// a scan going on
+static void qm_drawWifiScan(SDL_Surface* dst, int show_setting) {
+    qm_drawTitle(dst, ITEM_NETWORK);
+    GFX_blitMessage(font.medium, (char*)T(STR_QM_WIFI_SCANNING), dst, &(SDL_Rect){0, SCALE1(PADDING), dst->w, dst->h - SCALE1(PILL_SIZE + PADDING)});
+    qm_hints(dst, show_setting, (char*[]){"B", (char*)T(STR_BACK), NULL, NULL});
+}
+
+// the networks found, strongest first, as minarch's option rows: the name,
+// then how strong it is and whether it has a password; Other network last
+static void qm_drawWifiList(SDL_Surface* dst, int show_setting) {
+    qm_drawTitleText(dst, ITEM_NETWORK, T(STR_QM_WIFI));
+    int ox = SCALE1(PADDING);
+    int mw = dst->w - SCALE1(PADDING * 2);
+    int oy = SCALE1(PADDING + PILL_SIZE + 10);
+    int rows = qm_wifiRows();
+    for (int j = 0, i = qm.wifi.start; j < rows && i <= qm.wifi.count; j++, i++) {
+        int y = oy + SCALE1(j * BUTTON_SIZE);
+        int on = i == qm.wifi.sel;
+        char value[32] = "";
+        const char* name = T(STR_QM_WIFI_OTHER);
+        if (i < qm.wifi.count) {
+            __typeof__(qm.wifi.nets[0])* net = &qm.wifi.nets[i];
+            name = net->ssid;
+            // dBm to a percentage, as phones show it: -100 none, -50 full
+            int q = 2 * (net->signal + 100);
+            q = q < 0 ? 0 : q > 100 ? 100 : q;
+            snprintf(value, sizeof(value), "%s%i%%", net->secure == 2 ? "EAP/WEP  " : net->secure ? "WPA  " : "", q);
+        }
+        GFX_Text vtext = GFX_renderText(font.tiny, value, COLOR_WHITE);
+        int vw = value[0] ? vtext.w + SCALE1(QM_OPTION_PADDING * 2) : 0;
+        char fit[256];
+        int lw = GFX_truncateText(font.small, name, fit, mw - vw, SCALE1(QM_OPTION_PADDING * 2));
+        int set = i < qm.wifi.count && !strcmp(name, qm.wifi.conf);
+        if (on) {
+            GFX_blitPill(ASSET_OPTION, dst, &(SDL_Rect){ox, y, mw, SCALE1(BUTTON_SIZE)});
+            GFX_blitPill(ASSET_BUTTON, dst, &(SDL_Rect){ox, y, lw, SCALE1(BUTTON_SIZE)});
+        }
+        GFX_Text text = GFX_renderText(font.small, fit, on ? COLOR_BLACK : set ? COLOR_WHITE : COLOR_LIGHT_TEXT);
+        GFX_blitRenderedText(&text, NULL, dst, ox + SCALE1(QM_OPTION_PADDING), y + SCALE1(1));
+        if (value[0]) GFX_blitRenderedText(&vtext, NULL, dst, ox + mw - vtext.w - SCALE1(QM_OPTION_PADDING), y + SCALE1(3));
+    }
+    if (show_setting && !GetHDMI()) GFX_blitHardwareHints(dst, show_setting);
+    else GFX_blitButtonGroup((char*[]){"X", (char*)T(STR_QM_WIFI_RESCAN), NULL}, 0, dst, 0);
+    GFX_blitButtonGroup((char*[]){"B", (char*)T(STR_BACK), "A", (char*)T(STR_QM_WIFI_JOIN), NULL}, 1, dst, 1);
+}
+
+// the keyboard: a hidden network's name, or a password
+static void qm_drawWifiKB(SDL_Surface* dst, int show_setting) {
+    char title[256];
+    if (qm.wifi.typing_ssid) snprintf(title, sizeof(title), "%s", T(STR_QM_WIFI_NAME));
+    else snprintf(title, sizeof(title), T(STR_QM_WIFI_PASSWORD), qm.wifi.ssid);
+    qm_drawTitleText(dst, ITEM_NETWORK, title);
+    int field_y = SCALE1(PADDING + PILL_SIZE + BUTTON_MARGIN);
+    KB_draw(&qm.wifi.kb, dst, field_y);
+    // a hidden network may have no password: said under the field
+    if (!qm.wifi.typing_ssid && qm.wifi.hidden && KB_empty(&qm.wifi.kb)) {
+        GFX_Text hint = GFX_renderText(font.tiny, T(STR_QM_WIFI_OPEN_HINT), COLOR_LIGHT_TEXT);
+        GFX_blitRenderedText(&hint, NULL, dst, (dst->w - hint.w) / 2, field_y + SCALE1(PILL_SIZE) + SCALE1(2));
+    }
+    if (show_setting && !GetHDMI()) GFX_blitHardwareHints(dst, show_setting);
+    else GFX_blitButtonGroup((char*[]){"L1", (char*)KB_caseLabel(&qm.wifi.kb), "START", (char*)T(STR_KB_DONE), NULL}, 0, dst, 0);
+    GFX_blitButtonGroup((char*[]){"B", (char*)(KB_empty(&qm.wifi.kb) ? T(STR_BACK) : T(STR_DELETE)), NULL, NULL}, 0, dst, 1);
+}
+
+// [end]
 void QM_draw(SDL_Surface* dst, int show_setting) {
     if (qm.screen != SCR_CLOCK) qm_drawTime(dst);
     switch (qm.screen) {
@@ -1059,6 +1785,11 @@ void QM_draw(SDL_Surface* dst, int show_setting) {
     case SCR_CONFIRM:
     case SCR_MESSAGE: qm_drawDialog(dst, show_setting); break;
     case SCR_USB_BUSY: qm_drawUSBBusy(dst); break;
+// [mod wifi]
+    case SCR_WIFI_SCAN: qm_drawWifiScan(dst, show_setting); break;
+    case SCR_WIFI_LIST: qm_drawWifiList(dst, show_setting); break;
+    case SCR_WIFI_KB: qm_drawWifiKB(dst, show_setting); break;
+// [end]
     default: qm_drawPage(dst, show_setting); break;
     }
 }

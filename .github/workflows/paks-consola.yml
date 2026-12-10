@@ -1,0 +1,157 @@
+# Builds the two Updater paks for testing this branch on a console running the
+# official MiaUI image (release/build-usb-update.sh), with nothing installed on
+# the PC: download the "paks-consola" artifact, copy both .pak folders to
+# /userdata/Tools (WEB Manager or adb) and run the first one.
+name: Paks para la consola
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Versión oficial de MiaUI que tiene la consola"
+        default: "3.0.0"
+  push:
+    branches: ["claude/**"]
+    paths: ["src/**", "skeleton/**", "release/**", ".github/workflows/paks-consola.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  modulos:
+    # The drivers the official image doesn't ship (MiaUI 3 builds them as
+    # modules): built from src/kernel-rg35xx with the kernel's own compiler and
+    # config, so they load on it (no MODVERSIONS: the vermagic must match).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fuente del kernel
+        run: |
+          COMMIT=81cc77b59250341b9abe90ed4188cde7b7aa1eeb
+          curl -sSfL https://github.com/rg35xx-cfw/s500_kernel/archive/$COMMIT.tar.gz | tar -xz -C $HOME
+          mv $HOME/s500_kernel-$COMMIT $HOME/k
+      - name: Linaro GCC 4.9.4 (el compilador del kernel de la imagen)
+        id: linaro
+        continue-on-error: true
+        run: |
+          # releases.linaro.org no longer serves its old toolchains: the Internet Archive's copy
+          TC=gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabihf
+          P=releases.linaro.org/components/toolchain/binaries/4.9-2017.01/arm-linux-gnueabihf/$TC.tar.xz
+          for u in "https://web.archive.org/web/2020id_/https://$P" "https://web.archive.org/web/2019id_/http://$P"; do
+            curl -sSL --retry 3 -o /tmp/tc.tar.xz -w '%{http_code} %{content_type} %{size_download}\n' "$u" || continue
+            xz -t /tmp/tc.tar.xz 2>/dev/null && break
+            rm -f /tmp/tc.tar.xz
+          done
+          [ -f /tmp/tc.tar.xz ] || exit 1
+          tar -xJf /tmp/tc.tar.xz -C $HOME
+          sudo apt-get install -y -q bc >/dev/null
+          CROSS=$HOME/$TC/bin/arm-linux-gnueabihf- sh release/build-modules.sh $HOME/k $PWD/modulos
+      - name: Si no, GCC 4.9 de Ubuntu 16.04 (Docker)
+        if: steps.linaro.outcome != 'success'
+        run: |
+          rm -rf modulos $HOME/out
+          docker run --rm -v $HOME:/h -v $PWD:/w -w /w ubuntu:16.04 sh -c '
+            apt-get update -q >/dev/null && apt-get install -y -q gcc-4.9-arm-linux-gnueabihf binutils-arm-linux-gnueabihf make bc gcc git perl >/dev/null &&
+            ln -sf /usr/bin/arm-linux-gnueabihf-gcc-4.9 /usr/local/bin/arm-linux-gnueabihf-gcc &&
+            git config --global --add safe.directory "*" &&
+            CROSS=arm-linux-gnueabihf- BUILD_DIR=/h/out sh release/build-modules.sh /h/k /w/modulos &&
+            chmod -R a+rwX /w/modulos /h'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modulos
+          path: modulos
+
+  paks:
+    needs: modulos
+    runs-on: ubuntu-24.04
+    env:
+      BASE: ${{ inputs.base || '3.0.0' }}
+      UPSTREAM: miaui-cfw/MiaUI-GPU-RG35XX
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Herramientas
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-arm-linux-gnueabihf p7zip-full e2fsprogs squashfs-tools libegl-dev libgles-dev zlib1g-dev
+
+      - name: Imagen oficial de MiaUI ${{ env.BASE }}
+        run: |
+          gh release list -R $UPSTREAM --limit 50
+          TAG=$(gh release list -R $UPSTREAM --limit 50 --json tagName -q '.[].tagName' | grep -F "$BASE" | head -1)
+          [ -n "$TAG" ] || { echo "no release for $BASE"; exit 1; }
+          echo "release: $TAG"
+          gh release view "$TAG" -R $UPSTREAM --json assets -q '.assets[] | "\(.name)  \(.size)"'
+          mkdir -p img && gh release download "$TAG" -R $UPSTREAM -p '*.img*' -D img
+          cd img; ls -la
+          for f in *; do case $f in *.img) ;; *) 7z x -y "$f" >/dev/null && rm -f "$f";; esac; done
+          IMG=$(find . -name '*.img' | head -1); [ -n "$IMG" ] || { echo "no .img"; ls -laR; exit 1; }
+          sfdisk -d "$IMG"
+          START=$(sfdisk -J "$IMG" | python3 -c 'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][1]["start"])')
+          SIZE=$(sfdisk -J "$IMG" | python3 -c 'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][1]["size"])')
+          dd if="$IMG" of=../p2.img bs=512 skip=$START count=$SIZE status=none
+          cd ..; rm -rf img; file p2.img
+          mkdir -p rootfs
+          if file p2.img | grep -qi squashfs; then
+            unsquashfs -f -d rootfs p2.img >/dev/null
+          else
+            for d in opt lib usr etc; do debugfs -R "rdump /$d $PWD/rootfs" p2.img 2>/dev/null; done
+          fi
+          rm -f p2.img
+          cat rootfs/opt/minui/version.txt
+          ls -la rootfs/opt/minui/bin rootfs/usr/lib | head -40
+
+      - name: Cabeceras (SDL2 2.28.4, EGL/GLES, zlib)
+        run: |
+          mkdir -p h/SDL2 dl
+          get() { curl -sSfL "$1" | tar -xz -C dl; }
+          get https://github.com/libsdl-org/SDL/releases/download/release-2.28.4/SDL2-2.28.4.tar.gz
+          get https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.2/SDL2_image-2.8.2.tar.gz
+          get https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.22.0/SDL2_ttf-2.22.0.tar.gz
+          cp dl/SDL2-2.28.4/include/*.h h/SDL2/
+          cp $(find dl/SDL2_image-* -name SDL_image.h | head -1) h/SDL2/
+          cp $(find dl/SDL2_ttf-* -name SDL_ttf.h | head -1) h/SDL2/
+          cp -r /usr/include/EGL /usr/include/GLES /usr/include/GLES2 /usr/include/GLES3 /usr/include/KHR h/ 2>/dev/null || true
+          cp /usr/include/zlib.h /usr/include/zconf.h h/
+          rm -rf dl; ls h h/SDL2 | head -20
+
+      - name: rcheevos (minarch)
+        run: |
+          cd src/minarch
+          V=$(sed -n 's/^RC_VERSION *= *//p' makefile)
+          git clone -q https://github.com/RetroAchievements/rcheevos.git rcheevos/src
+          git -C rcheevos/src checkout -q $V
+
+      - name: Compilar minui, minarch y libmsettings
+        run: DEV=$PWD/rootfs H=$PWD/h OUT=$PWD/elf sh release/cross-build.sh all
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: modulos
+          path: elf/modules
+
+      - name: Armar los paks
+        run: |
+          BASE=$BASE sh release/build-usb-update.sh elf rootfs paks-consola
+          cat > paks-consola/LEEME.txt <<EOF
+          Paks de prueba para MiaUI $BASE (rama ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}).
+
+          Desde Windows (la SD es ext4: se copia por el WEB Manager de MiaUI):
+          1. Consola: Quick Menu -> Red -> "Sólo red" (o "ADB + red"). Cable USB al PC.
+          2. PC: abre en el navegador la dirección que muestra la consola.
+          3. En /userdata/Tools crea las carpetas "Actualizar MiaUI USB.pak" y
+             "Volver a MiaUI $BASE.pak", y sube a cada una sus 3 archivos.
+             Luego "arreglar permisos" en el WEB Manager.
+          4. Consola: Herramientas -> "Actualizar MiaUI USB". Se reinicia sola.
+          5. Para dejarla como estaba: Herramientas -> "Volver a MiaUI $BASE".
+          EOF
+          find paks-consola -type f | sort
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paks-consola
+          path: paks-consola
