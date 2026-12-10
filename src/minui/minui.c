@@ -34,7 +34,7 @@ static int thumbnail_radius = 8;
 // them into textures (GL is main thread only) and keeps the most recent ones
 // in art_cache, so going back to something already seen doesn't decode it
 // again. Art is asked for only after the selection has
-// rested for 600ms (200ms at the root) and no scroll button is held, so
+// rested for 100ms (200ms at the root; 600ms upstream) and no scroll button is held, so
 // scrolling stays plain text.
 
 static pthread_t thumb_thread;
@@ -2707,7 +2707,13 @@ int main(int argc, char *argv[])
         // Ask for the selected entry's art once the selection has rested
         // (never while a scroll button is held): what is cached shows
         // straight away, the rest goes to the loader
-        int wait = stack->count == 1 ? 200 : 600;
+// [mod artwait]
+        // 100ms in a game list (600 upstream): a screenshot of 288px or less
+        // decodes in a few ms, and a held scroll button still asks for nothing
+        int wait = stack->count == 1 ? 200 : 100;
+// [else]
+//~        int wait = stack->count == 1 ? 200 : 600;
+// [end]
         int scrolling = PAD_isPressed(BTN_UP) || PAD_isPressed(BTN_DOWN) || PAD_isPressed(BTN_LEFT) ||
                         PAD_isPressed(BTN_RIGHT) || PAD_isPressed(BTN_L1) || PAD_isPressed(BTN_R1);
         if (!scrolling && now - update_timer >= wait)
