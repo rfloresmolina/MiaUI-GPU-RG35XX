@@ -939,7 +939,11 @@ static int restore_end = 0;
 
 ///////////////////////////////////////
 
-#define MAX_RECENTS 24 // a multiple of all menu rows
+// [mod recents]
+#define MAX_RECENTS 48 // a multiple of all menu rows (6); room for a curated list
+// [else]
+//~#define MAX_RECENTS 24 // a multiple of all menu rows
+// [end]
 static void saveRecents(void)
 {
     FILE *file = fopen(RECENT_PATH, "w");
