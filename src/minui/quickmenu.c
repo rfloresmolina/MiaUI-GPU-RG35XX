@@ -54,6 +54,19 @@
 #define QM_HDMI_INIT "/etc/init.d/S08hdmi"
 #define QM_HDMI_OFF USERDATA_PATH "/hdmi-off" // also read by msettings' GetHDMI
 #define QM_HDMI_TV_ONLY USERDATA_PATH "/hdmi-tv-only" // hdmid: the LCD off while on HDMI
+#define QM_HDMI_RES USERDATA_PATH "/hdmi-res" // hdmid: the HDMI mode, read every second
+// what hdmid takes; with no file it uses hdmi.conf's HDMI_RES (default 480p)
+static const char* hdmi_res[] = {"auto", "480p", "576p", "720p", "1080p"};
+#define HDMI_RES_COUNT 5
+#define HDMI_RES_DEFAULT 1
+static int qm_hdmiRes(void) {
+    char buf[16] = "";
+    getFile(QM_HDMI_RES, buf, sizeof(buf));
+    buf[strcspn(buf, "\r\n")] = '\0';
+    for (int i = 0; i < HDMI_RES_COUNT; i++)
+        if (!strcmp(buf, hdmi_res[i])) return i;
+    return HDMI_RES_DEFAULT;
+}
 // [end]
 #define QM_24HOUR_PATH USERDATA_PATH "/show_24hour" // shared with the Clock tool
 #define QM_DATE_PATH USERDATA_PATH "/clock_date" // "1" day and month, "2" full date; none: time only
@@ -93,7 +106,7 @@ enum { SET_LANGUAGE, SET_SLEEP, SET_CLOCK_DATE, SET_KIDS, SET_TIME,
        SET_USBHOST, // the fork's services: on/off
 // [end]
 // [mod hdmi]
-       SET_HDMI, SET_HDMI_TV,
+       SET_HDMI, SET_HDMI_RES, SET_HDMI_TV,
 // [end]
        SET_RESET_NB, SET_COUNT };
 // [else]
@@ -737,7 +750,7 @@ static int qm_rows(int screen, int* rows) {
 // [end]
 // [mod hdmi]
             if (i == SET_HDMI && (qm.kids || !exists(QM_HDMI_INIT))) continue;
-            if (i == SET_HDMI_TV && (qm.kids || !exists(QM_HDMI_INIT) || exists(QM_HDMI_OFF))) continue;
+            if ((i == SET_HDMI_TV || i == SET_HDMI_RES) && (qm.kids || !exists(QM_HDMI_INIT) || exists(QM_HDMI_OFF))) continue;
 // [end]
             rows[n++] = i;
         }
@@ -775,7 +788,7 @@ static int qm_rowLabel(int screen, int row) {
                                            STR_QM_USBHOST,
 // [end]
 // [mod hdmi]
-                                           STR_QM_HDMI, STR_QM_HDMI_TV,
+                                           STR_QM_HDMI, STR_QM_HDMI_RES, STR_QM_HDMI_TV,
 // [end]
                                            STR_NB_MENU_RESET};
 // [else]
@@ -800,7 +813,7 @@ static int qm_rowDesc(int screen, int row) {
                                            STR_QM_DESC_USBHOST,
 // [end]
 // [mod hdmi]
-                                           STR_QM_DESC_HDMI, STR_QM_DESC_HDMI_TV,
+                                           STR_QM_DESC_HDMI, STR_QM_DESC_HDMI_RES, STR_QM_DESC_HDMI_TV,
 // [end]
                                            STR_QM_DESC_RESET_NB};
 // [else]
@@ -831,6 +844,7 @@ static int qm_valueCount(int screen, int row) {
 // [end]
 // [mod hdmi]
         case SET_HDMI: return 2;
+        case SET_HDMI_RES: return HDMI_RES_COUNT;
         case SET_HDMI_TV: return 2;
 // [end]
         }
@@ -863,6 +877,7 @@ static int qm_valueIndex(int screen, int row) {
 // [end]
 // [mod hdmi]
         case SET_HDMI: return !exists(QM_HDMI_OFF);
+        case SET_HDMI_RES: return qm_hdmiRes();
         case SET_HDMI_TV: return exists(QM_HDMI_TV_ONLY);
 // [end]
         }
@@ -900,6 +915,9 @@ static void qm_valueText(int screen, int row, int i, char* out, size_t size) {
             break;
         }
         case SET_CLOCK_DATE: snprintf(out, size, "%s", T(date_labels[i])); break;
+// [mod hdmi]
+        case SET_HDMI_RES: snprintf(out, size, "%s", i ? hdmi_res[i] : "Auto"); break;
+// [end]
 // [mod usbhost|hdmi]
         case SET_KIDS:
 // [mod usbhost]
@@ -1003,6 +1021,10 @@ static void qm_change(int screen, int row, int dir) {
 // [mod hdmi]
         case SET_HDMI:
             qm_setService(QM_HDMI_INIT, QM_HDMI_OFF, exists(QM_HDMI_OFF));
+            break;
+        case SET_HDMI_RES: // hdmid looks at the file every second
+            putFile(QM_HDMI_RES, (char*)hdmi_res[qm_wrap(qm_hdmiRes() + dir, HDMI_RES_COUNT)]);
+            sync();
             break;
         case SET_HDMI_TV: // hdmid looks for the file every second
             if (exists(QM_HDMI_TV_ONLY)) unlink(QM_HDMI_TV_ONLY);

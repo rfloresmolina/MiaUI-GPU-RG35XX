@@ -109,6 +109,8 @@ X(STR_QM_DESC_USBHOST, "USB sticks, pads, Ethernet and WiFi on the\nUSB port (in
 // [mod hdmi]
 X(STR_QM_HDMI, "HDMI output")
 X(STR_QM_DESC_HDMI, "Picture and sound on the TV with an\nHDMI cable. Off: the console's screen only.")
+X(STR_QM_HDMI_RES, "HDMI resolution")
+X(STR_QM_DESC_HDMI_RES, "The TV picture's resolution. Auto: the\nTV's choice. 480p and 576p are 4:3.")
 X(STR_QM_HDMI_TV, "TV only on HDMI")
 X(STR_QM_DESC_HDMI_TV, "With the HDMI cable in, the console's\nscreen turns off: the picture is on the TV only.")
 // [end]
