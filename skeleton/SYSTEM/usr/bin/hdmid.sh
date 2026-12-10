@@ -3,8 +3,15 @@
 #
 # Polls the kernel switches once a second (udevd is not running on MiaUI, so
 # the udev rules in /etc/udev/rules.d never fire) and:
-#   - cable in:  mirrors the LCD to HDMI and forces 480p (the driver jumps to
-#                720p when the mirror starts); cable out: stops the mirror.
+#   - cable in:  mirrors the LCD to HDMI in the chosen resolution; cable out:
+#                stops the mirror. The resolution goes through the HDMI
+#                driver's "vid" file, which takes the driver's own mode number
+#                (OWL_TV_MOD_*: 1 720p50, 2 720p60, 3 1080p50, 4 1080p60,
+#                5 576p, 6 480p, 7 DVI), not a CEA code, and reads back the
+#                CEA code. fb1/mode is no use: fb1 has no memory and no modes
+#                on this kernel (patch 0021). On every plug the driver picks a
+#                mode from the EDID by itself, a moment after the cable state
+#                changes, so the mode is checked every second and set again.
 #   - audio:     headphones (h2w) > HDMI > speaker. The codec already moves
 #                between speaker and headphones on its own; we only choose
 #                codec (hw:0,0) or HDMI (hw:0,1).
@@ -23,15 +30,17 @@
 #                HDMI that value is copied to the softvol "Master" control.
 #
 # Settings (optional) in $HDMI_CONF:
-#   HDMI_MODE=D:720x480p-59   one of /sys/class/graphics/fb1/modes
+#   HDMI_RES=480p             480p, 576p, 720p, 720p50, 1080p, 1080p50, or
+#                             auto (the driver's choice from the EDID)
 #   HDMI_LCD_OFF=0            1 = turn the internal screen off while on HDMI
-# The Quick Menu's "TV only on HDMI" switch does the same with the file
-# $TV_ONLY, looked for every second.
+# The file $RES_FILE (one of the HDMI_RES values), when there, wins over
+# HDMI_RES; it is read every second, so a change applies at once. The Quick
+# Menu's "TV only on HDMI" switch is the file $TV_ONLY, also read every second.
 
 HDMI_STATE=/sys/class/switch/hdmi/state
 JACK_STATE=/sys/class/switch/h2w/state
 MIRROR=/sys/class/graphics/fb0/mirror_to_hdmi
-FB1_MODE=/sys/class/graphics/fb1/mode
+HDMI_VID=/sys/devices/b02c0000.hdmi/vid
 FB0_PAN=/sys/class/graphics/fb0/pan
 VOLUME=/sys/class/volume/value
 BL_POWER=/sys/class/backlight/backlight.2/bl_power
@@ -39,15 +48,51 @@ ASOUND=/etc/asound.conf
 ASOUND_HDMI=/tmp/asound-hdmi.conf
 HDMI_CONF=${HDMI_CONF:-/userdata/Profile/hdmi.conf}
 TV_ONLY=/userdata/Profile/hdmi-tv-only
+RES_FILE=/userdata/Profile/hdmi-res
 LOG=/tmp/hdmid.log
 
-HDMI_MODE=D:720x480p-59
+HDMI_RES=480p
 HDMI_LCD_OFF=0
 [ -f "$HDMI_CONF" ] && . "$HDMI_CONF"
+# older configs: HDMI_MODE=D:720x480p-59 (an fb1/modes line)
+[ -n "$HDMI_MODE" ] && case "$HDMI_MODE" in
+	*720x480*) HDMI_RES=480p ;; *720x576*) HDMI_RES=576p ;;
+	*1280x720p-50) HDMI_RES=720p50 ;; *1280x720*) HDMI_RES=720p ;;
+	*1920x1080p-50) HDMI_RES=1080p50 ;; *1920x1080*) HDMI_RES=1080p ;;
+esac
 
 log() { echo "$(date +%T) $*" >> "$LOG"; }
 get() { cat "$1" 2>/dev/null || echo 0; }
 lcd_off() { [ "$HDMI_LCD_OFF" = 1 ] || [ -e "$TV_ONLY" ]; }
+
+# wanted resolution -> "<driver mode> <CEA code>"; nothing for auto
+res_ids() {
+	case "$1" in
+	480p) echo "6 2" ;; 576p) echo "5 17" ;;
+	720p) echo "2 4" ;; 720p50) echo "1 19" ;;
+	1080p) echo "4 16" ;; 1080p50) echo "3 31" ;;
+	esac
+}
+want_res() { r=$(head -n1 "$RES_FILE" 2>/dev/null); echo "${r:-$HDMI_RES}"; }
+
+# Sets the wanted mode when the output has another one. The driver's set_vid
+# reprograms the HDMI output; the mirrored overlay keeps the old geometry
+# until the mirror is started again, which rescales it to the new mode.
+# A few tries per plug, so a sink that keeps refusing doesn't flicker forever.
+res_check() {
+	res=$(want_res)
+	[ "$res" != "$last_res" ] && { last_res=$res; res_tries=0; }
+	set -- $(res_ids "$res")
+	[ -n "$1" ] || return 0
+	[ "$(get "$HDMI_VID")" = "$2" ] && return 0
+	[ "$res_tries" -ge 3 ] && return 0
+	res_tries=$((res_tries + 1))
+	echo "$1" > "$HDMI_VID"
+	echo 0 > "$MIRROR"
+	echo 1 > "$MIRROR"
+	get "$FB0_PAN" > "$FB0_PAN"
+	log "mode $res (cea $(get "$HDMI_VID"))"
+}
 
 write_asound_hdmi() {
 	cat > "$ASOUND_HDMI" <<-EOF
@@ -101,10 +146,9 @@ audio_to_codec() {
 
 video_on() {
 	echo 1 > "$MIRROR"
-	sleep 1 # starting the mirror resets the mode to 720p: set ours after
-	echo "$HDMI_MODE" > "$FB1_MODE"
+	res_tries=0
 	lcd_off && { echo 4 > "$BL_POWER"; lcd_forced=1; }
-	log "video -> hdmi ($(get "$FB1_MODE"))"
+	log "video -> hdmi (cea $(get "$HDMI_VID"))"
 }
 
 video_off() {
@@ -121,12 +165,14 @@ stop() {
 }
 trap stop INT TERM
 
-log "start (mode $HDMI_MODE, lcd_off $HDMI_LCD_OFF, tv_only $([ -e "$TV_ONLY" ] && echo 1 || echo 0))"
+log "start (res $(want_res), lcd_off $HDMI_LCD_OFF, tv_only $([ -e "$TV_ONLY" ] && echo 1 || echo 0))"
 refresh=0
 hdmi=-1
 out=none
 last_vol=-1
 lcd_forced=0
+res_tries=0
+last_res=
 while :; do
 	h=$(get "$HDMI_STATE")
 	if [ "$h" != "$hdmi" ]; then
@@ -142,6 +188,7 @@ while :; do
 		get "$FB0_PAN" > "$FB0_PAN"
 		refresh=$((refresh - 1))
 	fi
+	[ "$hdmi" = 1 ] && res_check
 	# TV only: MiaUI turns the screen back on when it wakes from sleep, so
 	# off again; and the switch may change while on HDMI (the screen comes
 	# back only if it was turned off here)
